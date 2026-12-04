@@ -16,3 +16,4 @@ Tested locally with **50 concurrent virtual users (VUs)** attempting to book the
 
 ## API Documentation
 Interactive OpenAPI / Scalar documentation is available at `/scalar/v1`.
+# TicketEngine
