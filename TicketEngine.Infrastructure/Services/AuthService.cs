@@ -143,6 +143,18 @@ public class AuthService : IAuthService
         return BuildAuthResponse(user);
     }
 
+    public async Task<AuthResponse> CustomerLoginAsync(CustomerLoginRequest request, CancellationToken ct = default)
+    {
+        var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+        var user = await _db.Users.FirstOrDefaultAsync(
+            u => u.Email == normalizedEmail && u.Role == "Customer", ct);
+
+        if (user is null || !BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
+            throw new UnauthorizedAccessException("Invalid email or password.");
+
+        return BuildAuthResponse(user);
+    }
+
     public async Task<AuthResponse> AdminLoginAsync(AdminLoginRequest request, CancellationToken ct = default)
     {
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();

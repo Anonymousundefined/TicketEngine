@@ -72,6 +72,21 @@ public class AuthController : ControllerBase
         }
     }
 
+    // Returning Customer Login: Email + Password
+    [HttpPost("login")]
+    public async Task<ActionResult<AuthResponse>> CustomerLogin([FromBody] CustomerLoginRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var result = await _authService.CustomerLoginAsync(request, ct);
+            return Ok(result);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(new { error = ex.Message });
+        }
+    }
+
     // Separate Admin Login: Email + Password only
     [HttpPost("admin/login")]
     public async Task<ActionResult<AuthResponse>> AdminLogin([FromBody] AdminLoginRequest request, CancellationToken ct)

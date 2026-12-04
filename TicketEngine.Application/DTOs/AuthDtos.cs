@@ -29,3 +29,5 @@ public record AuthResponse(
     string PhoneNumber,
     string Role
 );
+
+public record CustomerLoginRequest(string Email, string Password);
