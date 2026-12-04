@@ -1,0 +1,89 @@
+using Microsoft.AspNetCore.Mvc;
+using TicketEngine.Application.DTOs;
+using TicketEngine.Application.Interfaces;
+
+namespace TicketEngine.API.Controllers;
+
+[ApiController]
+[Route("api/[controller]")]
+public class AuthController : ControllerBase
+{
+    private readonly IAuthService _authService;
+
+    public AuthController(IAuthService authService)
+    {
+        _authService = authService;
+    }
+
+    // Step 1 (Customer): Request 6-digit SMS OTP
+    [HttpPost("send-otp")]
+    public async Task<ActionResult<SendOtpResponse>> SendOtp([FromBody] SendOtpRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var result = await _authService.SendOtpAsync(request, ct);
+            return Ok(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    // Step 2 (Customer): Verify OTP -> returns AuthResponse if existing user, or RegistrationToken if new
+    [HttpPost("verify-otp")]
+    public async Task<ActionResult<VerifyOtpResponse>> VerifyOtp([FromBody] VerifyOtpRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var result = await _authService.VerifyOtpAsync(request, ct);
+            return Ok(result);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(new { error = ex.Message });
+        }
+    }
+
+    // Step 3 (Customer): Complete profile using the verified RegistrationToken
+    [HttpPost("register")]
+    public async Task<ActionResult<AuthResponse>> CompleteRegistration([FromBody] CompleteRegistrationRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var result = await _authService.CompleteRegistrationAsync(request, ct);
+            return Ok(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException || ex is Microsoft.IdentityModel.Tokens.SecurityTokenException)
+        {
+            return Unauthorized(new { error = "Invalid or expired registration token. Please verify your phone again." });
+        }
+    }
+
+    // Separate Admin Login: Email + Password only
+    [HttpPost("admin/login")]
+    public async Task<ActionResult<AuthResponse>> AdminLogin([FromBody] AdminLoginRequest request, CancellationToken ct)
+    {
+        try
+        {
+            var result = await _authService.AdminLoginAsync(request, ct);
+            return Ok(result);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(new { error = ex.Message });
+        }
+    }
+}

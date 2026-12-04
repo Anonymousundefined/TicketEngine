@@ -53,6 +53,22 @@ public class BookingService : IBookingService
         return new EventResponse(ev.Id, ev.Title, ev.Venue, ev.StartsAtUtc, ev.TotalSeats, ev.TotalSeats);
     }
 
+    public async Task<IReadOnlyList<EventResponse>> GetAllEventsAsync(CancellationToken ct = default)
+    {
+        return await _db.Events
+            .AsNoTracking()
+            .OrderBy(e => e.StartsAtUtc)
+            .Select(e => new EventResponse(
+                e.Id,
+                e.Title,
+                e.Venue,
+                e.StartsAtUtc,
+                e.TotalSeats,
+                e.Seats.Count(s => s.Status == SeatStatus.Available)
+            ))
+            .ToListAsync(ct);
+    }
+
     public async Task<IReadOnlyList<SeatDto>> GetEventSeatsAsync(Guid eventId, CancellationToken ct = default)
     {
         return await _db.Seats
@@ -64,7 +80,7 @@ public class BookingService : IBookingService
             .ToListAsync(ct);
     }
 
-    public async Task<BookingResult> BookSeatAsync(BookSeatRequest request, string idempotencyKey, CancellationToken ct = default)
+    public async Task<BookingResult> BookSeatAsync(BookSeatRequest request, string userId, string idempotencyKey, CancellationToken ct = default)
     {
         var existingRecord = await _db.IdempotencyRecords
             .AsNoTracking()
@@ -100,7 +116,7 @@ public class BookingService : IBookingService
                 Id = Guid.NewGuid(),
                 EventId = request.EventId,
                 SeatId = seat.Id,
-                UserId = request.UserId,
+                UserId = userId,
                 AmountPaid = seat.Price,
                 IdempotencyKey = idempotencyKey,
                 BookedAtUtc = DateTime.UtcNow
@@ -145,5 +161,47 @@ public class BookingService : IBookingService
 
             return new BookingResult(409, JsonSerializer.Serialize(new { error = "Concurrent booking conflict." }));
         }
+    }
+
+    public async Task<IReadOnlyList<UserBookingDto>> GetUserBookingsAsync(string userId, CancellationToken ct = default)
+    {
+        return await _db.Bookings
+            .AsNoTracking()
+            .Where(b => b.UserId == userId)
+            .OrderByDescending(b => b.BookedAtUtc)
+            .Select(b => new UserBookingDto(
+                b.Id,
+                b.EventId,
+                b.Seat.Event.Title,
+                b.Seat.Event.Venue,
+                b.Seat.Event.StartsAtUtc,
+                b.Seat.RowLabel,
+                b.Seat.SeatNumber,
+                b.AmountPaid,
+                b.BookedAtUtc
+            ))
+            .ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<AdminEventBookingDto>> GetEventBookingsForAdminAsync(Guid eventId, CancellationToken ct = default)
+    {
+        var query = from b in _db.Bookings.AsNoTracking()
+                    join s in _db.Seats.AsNoTracking() on b.SeatId equals s.Id
+                    join u in _db.Users.AsNoTracking() on b.UserId equals u.Id.ToString() into userGroup
+                    from user in userGroup.DefaultIfEmpty()
+                    where b.EventId == eventId
+                    orderby b.BookedAtUtc descending
+                    select new AdminEventBookingDto(
+                        b.Id,
+                        s.RowLabel,
+                        s.SeatNumber,
+                        user != null ? user.FullName : "Guest / Legacy User",
+                        user != null ? user.PhoneNumber : "-",
+                        user != null ? user.Email : b.UserId,
+                        b.AmountPaid,
+                        b.BookedAtUtc
+                    );
+
+        return await query.ToListAsync(ct);
     }
 }

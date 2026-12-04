@@ -7,6 +7,8 @@ public class AppDbContext : DbContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
 
+    public DbSet<User> Users => Set<User>();
+    public DbSet<PhoneOtpVerification> PhoneOtpVerifications => Set<PhoneOtpVerification>();
     public DbSet<Event> Events => Set<Event>();
     public DbSet<Seat> Seats => Set<Seat>();
     public DbSet<Booking> Bookings => Set<Booking>();
@@ -14,6 +16,24 @@ public class AppDbContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<User>(entity =>
+        {
+            entity.HasKey(u => u.Id);
+            entity.Property(u => u.FullName).HasMaxLength(150).IsRequired();
+            entity.Property(u => u.PhoneNumber).HasMaxLength(20).IsRequired();
+            entity.Property(u => u.Email).HasMaxLength(200).IsRequired();
+            entity.Property(u => u.Role).HasMaxLength(20).IsRequired();
+            entity.HasIndex(u => u.PhoneNumber).IsUnique();
+            entity.HasIndex(u => u.Email).IsUnique();
+        });
+
+        modelBuilder.Entity<PhoneOtpVerification>(entity =>
+        {
+            entity.HasKey(p => p.Id);
+            entity.Property(p => p.PhoneNumber).HasMaxLength(20).IsRequired();
+            entity.HasIndex(p => p.PhoneNumber);
+        });
+
         modelBuilder.Entity<Event>(entity =>
         {
             entity.HasKey(e => e.Id);
@@ -27,11 +47,9 @@ public class AppDbContext : DbContext
             entity.Property(s => s.RowLabel).HasMaxLength(10).IsRequired();
             entity.Property(s => s.Price).HasPrecision(10, 2);
 
-            // Composite index for fast seat-map availability queries
             entity.HasIndex(s => new { s.EventId, s.Status });
             entity.HasIndex(s => new { s.EventId, s.RowLabel, s.SeatNumber }).IsUnique();
 
-            // Map RowVersion to PostgreSQL's built-in xmin transaction ID column
             entity.Property(s => s.RowVersion)
                   .HasColumnName("xmin")
                   .HasColumnType("xid")
@@ -48,8 +66,9 @@ public class AppDbContext : DbContext
         {
             entity.HasKey(b => b.Id);
             entity.Property(b => b.AmountPaid).HasPrecision(10, 2);
-            entity.HasIndex(b => b.SeatId).IsUnique(); // Hard DB-level guard against double booking
+            entity.HasIndex(b => b.SeatId).IsUnique();
             entity.HasIndex(b => b.IdempotencyKey).IsUnique();
+            entity.HasIndex(b => b.UserId);
         });
 
         modelBuilder.Entity<IdempotencyRecord>(entity =>

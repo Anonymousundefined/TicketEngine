@@ -1,3 +1,5 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using TicketEngine.Application.DTOs;
 using TicketEngine.Application.Interfaces;
@@ -6,6 +8,7 @@ namespace TicketEngine.API.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize]
 public class BookingsController : ControllerBase
 {
     private readonly IBookingService _bookingService;
@@ -26,7 +29,13 @@ public class BookingsController : ControllerBase
             return BadRequest(new { error = "Idempotency-Key header is required." });
         }
 
-        var result = await _bookingService.BookSeatAsync(request, idempotencyKey, ct);
+        var userId = User.FindFirstValue("sub") ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Unauthorized(new { error = "Invalid user token." });
+        }
+
+        var result = await _bookingService.BookSeatAsync(request, userId, idempotencyKey, ct);
 
         if (result.IsDuplicate)
         {
@@ -39,5 +48,18 @@ public class BookingsController : ControllerBase
             Content = result.JsonBody,
             ContentType = "application/json"
         };
+    }
+
+    [HttpGet("my")]
+    public async Task<ActionResult<IReadOnlyList<UserBookingDto>>> GetMyBookings(CancellationToken ct)
+    {
+        var userId = User.FindFirstValue("sub") ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Unauthorized(new { error = "Invalid user token." });
+        }
+
+        var bookings = await _bookingService.GetUserBookingsAsync(userId, ct);
+        return Ok(bookings);
     }
 }
