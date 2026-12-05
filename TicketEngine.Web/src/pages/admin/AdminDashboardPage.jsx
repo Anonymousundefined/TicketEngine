@@ -9,10 +9,12 @@ export function AdminDashboardPage() {
   const [loadingEvents, setLoadingEvents] = useState(true);
   const [loadingManifest, setLoadingManifest] = useState(false);
 
-  const [name, setName] = useState('');
+  const [title, setTitle] = useState('');
   const [venue, setVenue] = useState('');
   const [startsAt, setStartsAt] = useState('');
-  const [totalSeats, setTotalSeats] = useState(24);
+  const [rows, setRows] = useState(4);
+  const [seatsPerRow, setSeatsPerRow] = useState(6);
+  const [basePrice, setBasePrice] = useState(500);
   const [creating, setCreating] = useState(false);
   const [statusMsg, setStatusMsg] = useState({ type: '', text: '' });
 
@@ -52,16 +54,18 @@ export function AdminDashboardPage() {
     setCreating(true);
     try {
       const res = await eventService.createEvent({
-        name,
+        title,
         venue,
         startsAtUtc: new Date(startsAt).toISOString(),
-        totalSeats: Number(totalSeats),
+        rows,
+        seatsPerRow,
+        basePrice,
       });
       setStatusMsg({
         type: 'success',
-        text: `Published "${res.data.name}" (${res.data.totalSeats} seats).`,
+        text: `Published "${res.data.title}" (${res.data.totalSeats} seats).`,
       });
-      setName('');
+      setTitle('');
       setVenue('');
       setStartsAt('');
       await loadEvents();
@@ -110,13 +114,13 @@ export function AdminDashboardPage() {
             <form onSubmit={handleCreateEvent} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-400 mb-1.5">
-                  Event Name
+                  Event Title
                 </label>
                 <input
                   type="text"
                   required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
                   placeholder="Coldplay World Tour"
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-white focus:outline-none focus:border-amber-500"
                 />

@@ -5,10 +5,17 @@ export const eventService = {
 
   getEventSeats: (eventId) => httpRequest(`/api/events/${eventId}/seats`),
 
-  createEvent: ({ name, venue, startsAtUtc, totalSeats }) =>
+  createEvent: ({ title, venue, startsAtUtc, rows, seatsPerRow, basePrice }) =>
     httpRequest('/api/events', {
       method: 'POST',
-      body: { name, venue, startsAtUtc, totalSeats },
+      body: {
+        title,
+        venue,
+        startsAtUtc,
+        rows: Number(rows),
+        seatsPerRow: Number(seatsPerRow),
+        basePrice: Number(basePrice),
+      },
     }),
 
   getEventBookingsManifest: (eventId) =>
