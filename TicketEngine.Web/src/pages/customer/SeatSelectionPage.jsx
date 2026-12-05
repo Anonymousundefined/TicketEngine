@@ -91,6 +91,53 @@ export function SeatSelectionPage() {
     };
   }, [eventId, selectedSeat?.id, sessionId]);
 
+  useEffect(() => {
+    if (!eventId || !sessionId) return;
+    const baseUrl = import.meta.env.VITE_API_BASE_URL || 'https://ticketengine.onrender.com';
+
+    const clearCurrentSeat = (useKeepalive = false) => {
+      const activeSeatId = prevSeatIdRef.current;
+      if (!activeSeatId) return;
+      prevSeatIdRef.current = null;
+
+      const payload = JSON.stringify({
+        eventId,
+        seatId: null,
+        previousSeatId: activeSeatId,
+        sessionId,
+      });
+
+      if (useKeepalive && typeof fetch === 'function') {
+        fetch(`${baseUrl}/api/seat-presence/heartbeat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        }).catch(() => {});
+      } else {
+        httpRequest('/api/seat-presence/heartbeat', {
+          method: 'POST',
+          body: {
+            eventId,
+            seatId: null,
+            previousSeatId: activeSeatId,
+            sessionId,
+          },
+          skipAuthRedirect: true,
+        }).catch(() => {});
+      }
+    };
+
+    const onPageHide = () => clearCurrentSeat(true);
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      clearCurrentSeat(false);
+    };
+  }, [eventId, sessionId]);
+
+
 
 
   const verifyAndFinalize = async (payload) => {
