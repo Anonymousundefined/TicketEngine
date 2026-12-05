@@ -153,17 +153,48 @@ export function AdminDashboardPage() {
                 />
               </div>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                    Rows
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={26}
+                    value={rows}
+                    onChange={(e) => setRows(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                    Seats / Row
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={50}
+                    value={seatsPerRow}
+                    onChange={(e) => setSeatsPerRow(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-medium text-slate-400 mb-1.5">
-                  Capacity (Seats)
+                  Base Ticket Price (₹)
                 </label>
                 <input
                   type="number"
                   required
                   min={1}
-                  max={200}
-                  value={totalSeats}
-                  onChange={(e) => setTotalSeats(e.target.value)}
+                  step="0.01"
+                  value={basePrice}
+                  onChange={(e) => setBasePrice(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
@@ -195,7 +226,7 @@ export function AdminDashboardPage() {
               >
                 {events.map((ev) => (
                   <option key={ev.id} value={ev.id}>
-                    {ev.name} ({ev.totalSeats - ev.availableSeats}/{ev.totalSeats})
+                    {ev.title} ({ev.totalSeats - ev.availableSeats}/{ev.totalSeats})
                   </option>
                 ))}
               </select>
