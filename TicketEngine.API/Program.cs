@@ -26,6 +26,7 @@ builder.Services.AddCors(options =>
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
 
+builder.Services.AddSingleton<SeatPresenceService>();
 builder.Services.AddScoped<IBookingService, BookingService>();
 builder.Services.AddHttpClient<IEmailSender, BrevoEmailSender>();
 builder.Services.AddHttpClient<IRazorpayPaymentService, RazorpayPaymentService>();

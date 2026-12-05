@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useEventSeatMap } from '../../hooks/useEvents';
 import { bookingService } from '../../services/bookingService';
+import { httpRequest } from '../../api/httpClient';
 import { useAuth } from '../../context/AuthContext';
 
 function loadRazorpayScript() {
@@ -39,6 +40,50 @@ export function SeatSelectionPage() {
   const [actionError, setActionError] = useState('');
   const [lastBookingAttempt, setLastBookingAttempt] = useState(null);
   const [bookingBanner, setBookingBanner] = useState(null);
+
+  const [presenceCounts, setPresenceCounts] = useState({});
+  const sessionId = useMemo(() => {
+    let id = sessionStorage.getItem("te_seat_session_id");
+    if (!id) {
+      id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      sessionStorage.setItem("te_seat_session_id", id);
+    }
+    return id;
+  }, []);
+
+  useEffect(() => {
+    if (!eventId) return;
+    let active = true;
+
+    const sendHeartbeatAndPoll = async () => {
+      try {
+        const res = await httpRequest("/api/seat-presence/heartbeat", {
+          method: "POST",
+          body: {
+            eventId,
+            seatId: selectedSeat?.id || null,
+            sessionId,
+          },
+          skipAuthRedirect: true,
+        });
+        if (active && res?.data?.counts) {
+          setPresenceCounts(res.data.counts);
+        }
+      } catch {
+        // Ignore transient presence network errors
+      }
+    };
+
+    sendHeartbeatAndPoll();
+    const interval = window.setInterval(sendHeartbeatAndPoll, 5000);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [eventId, selectedSeat?.id, sessionId]);
+
+
 
   const verifyAndFinalize = async (payload) => {
     setProcessing(true);
@@ -269,13 +314,17 @@ export function SeatSelectionPage() {
                 const isUnavailable = seat.status !== 'Available';
                 const isSelected = selectedSeat?.id === seat.id;
 
+                const viewerCount = presenceCounts[seat.id] || 0;
+                const showCounter = !isUnavailable && viewerCount >= 2;
+
                 return (
                   <button
                     key={seat.id}
                     type="button"
                     disabled={isUnavailable}
                     onClick={() => setSelectedSeat(isSelected ? null : seat)}
-                    className={`min-h-[44px] py-2.5 rounded-xl text-xs font-semibold border transition-all ${
+                    title={showCounter ? `${viewerCount} people viewing this seat` : undefined}
+                    className={`relative min-h-[44px] py-2.5 rounded-xl text-xs font-semibold border transition-all ${
                       isUnavailable
                         ? 'bg-slate-950/80 border-slate-800/80 text-slate-600 cursor-not-allowed'
                         : isSelected
@@ -283,6 +332,11 @@ export function SeatSelectionPage() {
                         : 'bg-slate-950/60 border-emerald-500/30 text-emerald-300 hover:border-emerald-400 hover:bg-emerald-500/10 cursor-pointer'
                     }`}
                   >
+                    {showCounter && (
+                      <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold flex items-center justify-center shadow">
+                        {viewerCount}
+                      </span>
+                    )}
                     {seat.rowLabel}
                     {seat.seatNumber}
                   </button>
