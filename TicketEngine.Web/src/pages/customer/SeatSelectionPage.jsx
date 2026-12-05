@@ -150,14 +150,8 @@ export function SeatSelectionPage() {
     connection.on('SeatsBooked', ({ seatIds }) => {
       if (!Array.isArray(seatIds) || seatIds.length === 0) return;
       const bookedSet = new Set(seatIds.map(String));
-      setSeats((prev) =>
-        prev.map((seat) =>
-          bookedSet.has(String(seat.id))
-            ? { ...seat, status: 'BOOKED', isBooked: true }
-            : seat
-        )
-      );
       setSelectedSeat((prev) => (prev && bookedSet.has(String(prev.id)) ? null : prev));
+      refetch();
     });
 
     let disposed = false;
@@ -172,7 +166,7 @@ export function SeatSelectionPage() {
       disposed = true;
       connection.stop().catch(() => {});
     };
-  }, [eventId]);
+  }, [eventId, refetch]);
 
 
 
