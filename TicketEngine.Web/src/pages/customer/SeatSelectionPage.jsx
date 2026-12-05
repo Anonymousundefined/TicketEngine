@@ -1,3 +1,4 @@
+import { HubConnectionBuilder, LogLevel } from '@microsoft/signalr';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
@@ -137,6 +138,43 @@ export function SeatSelectionPage() {
     };
   }, [eventId, sessionId]);
 
+  useEffect(() => {
+    if (!eventId) return;
+    const baseUrl = import.meta.env.VITE_API_BASE_URL || 'https://ticketengine.onrender.com';
+    const connection = new HubConnectionBuilder()
+      .withUrl(`${baseUrl}/hubs/seats`)
+      .withAutomaticReconnect()
+      .configureLogging(LogLevel.Warning)
+      .build();
+
+    connection.on('SeatsBooked', ({ seatIds }) => {
+      if (!Array.isArray(seatIds) || seatIds.length === 0) return;
+      const bookedSet = new Set(seatIds.map(String));
+      setSeats((prev) =>
+        prev.map((seat) =>
+          bookedSet.has(String(seat.id))
+            ? { ...seat, status: 'BOOKED', isBooked: true }
+            : seat
+        )
+      );
+      setSelectedSeat((prev) => (prev && bookedSet.has(String(prev.id)) ? null : prev));
+    });
+
+    let disposed = false;
+    connection
+      .start()
+      .then(() => {
+        if (!disposed) return connection.invoke('JoinEvent', String(eventId));
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      connection.stop().catch(() => {});
+    };
+  }, [eventId]);
+
+
 
 
 
@@ -246,7 +284,20 @@ export function SeatSelectionPage() {
 
       rzp.open();
     } catch (err) {
-      setActionError(err.message);
+      const rawMsg = err?.message || 'Unable to verify payment for this seat.';
+      const isConflict =
+        err?.status === 409 ||
+        /conflict|already booked|not available|taken|held by another|sold out/i.test(rawMsg);
+
+      if (isConflict) {
+        const seatDesc = payload?.seatLabel ? `Seat ${payload.seatLabel}` : 'This seat';
+        setSelectedSeat(null);
+        setActionError(
+          `${seatDesc} was just claimed by another user during payment verification. Select another available seat on the map, or check My Tickets (/my-bookings) and your payment/refund status if an amount was debited.`
+        );
+      } else {
+        setActionError(rawMsg);
+      }
       setProcessing(false);
       await refetch();
     }

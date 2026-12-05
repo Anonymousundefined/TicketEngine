@@ -1,3 +1,4 @@
+using TicketEngine.API.Hubs;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +11,7 @@ using TicketEngine.Infrastructure.Services;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
+builder.Services.AddSignalR();
 builder.Services.AddOpenApi();
 builder.Services.AddSwaggerGen();
 
@@ -78,6 +80,7 @@ app.UseSwaggerUI(options =>
 app.UseCors("AllowFrontend");
 app.UseAuthentication();
 app.UseAuthorization();
+app.MapHub<SeatHub>("/hubs/seats");
 app.MapControllers();
 
 app.Run();
