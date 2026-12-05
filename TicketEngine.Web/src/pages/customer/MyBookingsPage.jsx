@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { Ticket, Calendar, MapPin, Loader2, CheckCircle2 } from 'lucide-react';
 import { useMyBookings } from '../../hooks/useBookings';
+import { BookingListShimmer } from '../../components/ShimmerSkeleton';
 
 export function MyBookingsPage() {
   const { bookings, loading, error } = useMyBookings();
@@ -14,9 +15,8 @@ export function MyBookingsPage() {
         </p>
 
         {loading && (
-          <div className="flex items-center gap-2.5 text-slate-400 py-20 justify-center text-sm">
-            <Loader2 className="w-5 h-5 animate-spin text-indigo-500" />
-            <span>Loading tickets...</span>
+          <div className="mt-6">
+            <BookingListShimmer count={3} />
           </div>
         )}
 

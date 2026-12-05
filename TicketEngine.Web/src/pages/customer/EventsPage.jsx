@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { Calendar, MapPin, ArrowRight, Loader2, AlertCircle, Sparkles } from 'lucide-react';
 import { useEvents } from '../../hooks/useEvents';
+import { EventCardShimmer } from '../../components/ShimmerSkeleton';
 
 export function EventsPage() {
   const { events, loading, error } = useEvents();
@@ -24,12 +25,7 @@ export function EventsPage() {
       </div>
 
       <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
-        {loading && (
-          <div className="flex items-center justify-center py-20 text-slate-400 gap-2.5 text-sm">
-            <Loader2 className="w-5 h-5 animate-spin text-indigo-500" />
-            <span>Loading events...</span>
-          </div>
-        )}
+        {loading && <EventCardShimmer count={6} />}
 
         {error && (
           <div className="flex items-center gap-2.5 bg-rose-500/10 border border-rose-500/30 text-rose-300 p-4 rounded-2xl text-sm">
