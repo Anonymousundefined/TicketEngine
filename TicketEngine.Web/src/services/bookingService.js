@@ -1,23 +1,36 @@
 import { httpRequest } from '../api/httpClient';
 
 export const bookingService = {
-  holdSeat: ({ eventId, seatId }) =>
-    httpRequest('/api/bookings/hold', {
+  createRazorpayOrder: ({ eventId, seatId }) =>
+    httpRequest('/api/payments/create-order', {
       method: 'POST',
       body: { eventId, seatId },
+    }),
+
+  verifyRazorpayPayment: ({
+    eventId,
+    seatId,
+    razorpayOrderId,
+    razorpayPaymentId,
+    razorpaySignature,
+    idempotencyKey,
+  }) =>
+    httpRequest('/api/payments/verify', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: {
+        eventId,
+        seatId,
+        razorpayOrderId,
+        razorpayPaymentId,
+        razorpaySignature,
+      },
     }),
 
   releaseHold: ({ eventId, seatId }) =>
     httpRequest('/api/bookings/release-hold', {
       method: 'POST',
       body: { eventId, seatId },
-    }),
-
-  confirmPayment: ({ eventId, seatId, paymentMethod, paymentReference, idempotencyKey }) =>
-    httpRequest('/api/bookings/confirm-payment', {
-      method: 'POST',
-      headers: { 'Idempotency-Key': idempotencyKey },
-      body: { eventId, seatId, paymentMethod, paymentReference },
     }),
 
   bookSeat: ({ eventId, seatId, idempotencyKey }) =>

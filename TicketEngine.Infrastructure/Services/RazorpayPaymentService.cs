@@ -1,0 +1,153 @@
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using TicketEngine.Application.DTOs;
+using TicketEngine.Application.Interfaces;
+
+namespace TicketEngine.Infrastructure.Services;
+
+public class RazorpayPaymentService : IRazorpayPaymentService
+{
+    private readonly HttpClient _httpClient;
+    private readonly IConfiguration _config;
+    private readonly IBookingService _bookingService;
+
+    public RazorpayPaymentService(HttpClient httpClient, IConfiguration config, IBookingService bookingService)
+    {
+        _httpClient = httpClient;
+        _config = config;
+        _bookingService = bookingService;
+    }
+
+    public async Task<CreateRazorpayOrderResponse> CreateOrderAsync(
+        CreateRazorpayOrderRequest request,
+        string userId,
+        CancellationToken ct = default)
+    {
+        var keyId = (_config["Razorpay:KeyId"] ?? string.Empty).Trim();
+        var keySecret = (_config["Razorpay:KeySecret"] ?? string.Empty).Trim();
+
+        if (string.IsNullOrWhiteSpace(keyId) || string.IsNullOrWhiteSpace(keySecret))
+        {
+            throw new InvalidOperationException("Razorpay credentials are not configured on the server (Razorpay:KeyId / Razorpay:KeySecret).");
+        }
+
+        // 1. Atomically lock the seat for 5 minutes using existing FOR UPDATE concurrency lock
+        var holdResult = await _bookingService.HoldSeatAsync(new HoldSeatRequest(request.EventId, request.SeatId), userId, ct);
+        if (holdResult.StatusCode != 200)
+        {
+            using var errDoc = JsonDocument.Parse(holdResult.JsonBody);
+            var errMsg = errDoc.RootElement.TryGetProperty("error", out var prop)
+                ? prop.GetString()
+                : "Could not lock seat for payment.";
+            throw new InvalidOperationException(errMsg ?? "Could not lock seat for payment.");
+        }
+
+        var hold = JsonSerializer.Deserialize<HoldSeatResponse>(holdResult.JsonBody)
+            ?? throw new InvalidOperationException("Invalid seat hold response.");
+
+        var amountInPaise = (int)Math.Round(hold.Amount * 100m, MidpointRounding.AwayFromZero);
+        if (amountInPaise < 100)
+        {
+            await _bookingService.ReleaseSeatHoldAsync(new ReleaseSeatHoldRequest(request.EventId, request.SeatId), userId, ct);
+            throw new InvalidOperationException("Ticket price must be at least ₹1.00 for Razorpay checkout.");
+        }
+
+        // 2. Create real Razorpay Order via REST API
+        var receipt = $"te_{request.SeatId:N}"[..32];
+        var orderPayload = new
+        {
+            amount = amountInPaise,
+            currency = "INR",
+            receipt,
+            notes = new
+            {
+                eventId = request.EventId.ToString(),
+                seatId = request.SeatId.ToString(),
+                userId
+            }
+        };
+
+        using var httpReq = new HttpRequestMessage(HttpMethod.Post, "https://api.razorpay.com/v1/orders");
+        var basicToken = Convert.ToBase64String(Encoding.ASCII.GetBytes($"{keyId}:{keySecret}"));
+        httpReq.Headers.Authorization = new AuthenticationHeaderValue("Basic", basicToken);
+        httpReq.Content = new StringContent(JsonSerializer.Serialize(orderPayload), Encoding.UTF8, "application/json");
+
+        using var response = await _httpClient.SendAsync(httpReq, ct);
+        var responseBody = await response.Content.ReadAsStringAsync(ct);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            await _bookingService.ReleaseSeatHoldAsync(new ReleaseSeatHoldRequest(request.EventId, request.SeatId), userId, ct);
+            throw new InvalidOperationException($"Razorpay order creation failed ({(int)response.StatusCode}): {responseBody}");
+        }
+
+        using var doc = JsonDocument.Parse(responseBody);
+        var orderId = doc.RootElement.GetProperty("id").GetString()
+            ?? throw new InvalidOperationException("Razorpay did not return an order ID.");
+
+        return new CreateRazorpayOrderResponse(
+            OrderId: orderId,
+            KeyId: keyId,
+            AmountInPaise: amountInPaise,
+            Currency: "INR",
+            EventId: hold.EventId,
+            SeatId: hold.SeatId,
+            SeatLabel: $"{hold.RowLabel}{hold.SeatNumber}",
+            HoldExpiresAtUtc: hold.HoldExpiresAtUtc
+        );
+    }
+
+    public async Task<BookingResult> VerifyAndConfirmPaymentAsync(
+        VerifyRazorpayPaymentRequest request,
+        string userId,
+        string idempotencyKey,
+        CancellationToken ct = default)
+    {
+        var keySecret = (_config["Razorpay:KeySecret"] ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(keySecret))
+        {
+            return new BookingResult(500, JsonSerializer.Serialize(new { error = "Razorpay secret is not configured." }));
+        }
+
+        if (string.IsNullOrWhiteSpace(request.RazorpayOrderId) ||
+            string.IsNullOrWhiteSpace(request.RazorpayPaymentId) ||
+            string.IsNullOrWhiteSpace(request.RazorpaySignature))
+        {
+            return new BookingResult(400, JsonSerializer.Serialize(new { error = "Missing Razorpay payment verification fields." }));
+        }
+
+        // Verify HMAC-SHA256(order_id + "|" + payment_id, key_secret)
+        var payload = $"{request.RazorpayOrderId.Trim()}|{request.RazorpayPaymentId.Trim()}";
+        using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(keySecret));
+        var computedBytes = hmac.ComputeHash(Encoding.UTF8.GetBytes(payload));
+        var computedHex = Convert.ToHexString(computedBytes).ToLowerInvariant();
+        var providedHex = request.RazorpaySignature.Trim().ToLowerInvariant();
+
+        var isValidSignature =
+            computedHex.Length == providedHex.Length &&
+            CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(computedHex),
+                Encoding.UTF8.GetBytes(providedHex)
+            );
+
+        if (!isValidSignature)
+        {
+            return new BookingResult(401, JsonSerializer.Serialize(new { error = "Invalid Razorpay payment signature." }));
+        }
+
+        return await _bookingService.ConfirmPaymentAsync(
+            new ConfirmPaymentRequest(
+                request.EventId,
+                request.SeatId,
+                PaymentMethod: "Razorpay",
+                PaymentReference: request.RazorpayPaymentId.Trim()
+            ),
+            userId,
+            idempotencyKey,
+            ct
+        );
+    }
+}

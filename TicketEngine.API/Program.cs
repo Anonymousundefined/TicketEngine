@@ -28,6 +28,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 
 builder.Services.AddScoped<IBookingService, BookingService>();
 builder.Services.AddHttpClient<IEmailSender, BrevoEmailSender>();
+builder.Services.AddHttpClient<IRazorpayPaymentService, RazorpayPaymentService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 
 // Configure JWT Bearer Authentication with clean unmapped claims ("sub", "role")

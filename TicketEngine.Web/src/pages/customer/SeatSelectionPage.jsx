@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -8,15 +8,25 @@ import {
   RotateCcw,
   Calendar,
   MapPin,
-  CreditCard,
-  Smartphone,
-  Building2,
-  Clock,
-  X,
+  ShieldCheck,
 } from 'lucide-react';
 import { useEventSeatMap } from '../../hooks/useEvents';
 import { bookingService } from '../../services/bookingService';
 import { useAuth } from '../../context/AuthContext';
+
+function loadRazorpayScript() {
+  return new Promise((resolve) => {
+    if (window.Razorpay) {
+      resolve(true);
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
 
 export function SeatSelectionPage() {
   const { eventId } = useParams();
@@ -25,141 +35,126 @@ export function SeatSelectionPage() {
 
   const { eventInfo, seats, loading, error: loadError, refetch } = useEventSeatMap(eventId);
   const [selectedSeat, setSelectedSeat] = useState(null);
-  const [holdSession, setHoldSession] = useState(null); // { eventId, seatId, seatLabel, amount, expiresAtMs, idempotencyKey }
-  const [remainingSeconds, setRemainingSeconds] = useState(0);
-  const [paymentMethod, setPaymentMethod] = useState('UPI');
-  const [upiId, setUpiId] = useState('');
-  const [cardLast4, setCardLast4] = useState('4242');
-  const [holdingSeat, setHoldingSeat] = useState(false);
-  const [paying, setPaying] = useState(false);
+  const [processing, setProcessing] = useState(false);
   const [actionError, setActionError] = useState('');
   const [lastBookingAttempt, setLastBookingAttempt] = useState(null);
   const [bookingBanner, setBookingBanner] = useState(null);
 
-  useEffect(() => {
-    if (!holdSession) {
-      setRemainingSeconds(0);
-      return;
+  const verifyAndFinalize = async (payload) => {
+    setProcessing(true);
+    setActionError('');
+    try {
+      const res = await bookingService.verifyRazorpayPayment(payload);
+      const data = res.data || {};
+
+      setLastBookingAttempt(payload);
+      setBookingBanner({
+        seatLabel: payload.seatLabel,
+        amountPaid: data.amountPaid ?? payload.amountInRupees,
+        paymentReference: data.paymentReference || payload.razorpayPaymentId,
+        isReplay: res.idempotentReplay,
+      });
+      setSelectedSeat(null);
+      await refetch();
+    } catch (err) {
+      setActionError(err.message);
+      await refetch();
+    } finally {
+      setProcessing(false);
     }
-
-    const updateTimer = () => {
-      const secs = Math.max(0, Math.floor((holdSession.expiresAtMs - Date.now()) / 1000));
-      setRemainingSeconds(secs);
-      if (secs <= 0) {
-        setHoldSession(null);
-        setActionError('Seat hold expired after 5 minutes. Select the seat again to continue.');
-        refetch();
-      }
-    };
-
-    updateTimer();
-    const interval = setInterval(updateTimer, 1000);
-    return () => clearInterval(interval);
-  }, [holdSession, refetch]);
-
-  const formatCountdown = (totalSecs) => {
-    const mins = Math.floor(totalSecs / 60);
-    const secs = totalSecs % 60;
-    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
-  const handleStartCheckout = async () => {
+  const handlePayWithRazorpay = async () => {
     if (!selectedSeat) return;
     if (!user) {
       navigate('/login');
       return;
     }
 
-    setHoldingSeat(true);
+    setProcessing(true);
     setActionError('');
-    try {
-      const res = await bookingService.holdSeat({ eventId, seatId: selectedSeat.id });
-      const data = res.data || {};
-      const expiresAtMs = data.holdExpiresAtUtc
-        ? new Date(data.holdExpiresAtUtc).getTime()
-        : Date.now() + 5 * 60 * 1000;
 
-      setHoldSession({
+    try {
+      const sdkLoaded = await loadRazorpayScript();
+      if (!sdkLoaded) {
+        throw new Error('Failed to load Razorpay Checkout SDK. Check your internet connection.');
+      }
+
+      // 1. Lock seat for 5 minutes and create Razorpay Order on backend
+      const orderRes = await bookingService.createRazorpayOrder({
         eventId,
         seatId: selectedSeat.id,
-        seatLabel: `${data.rowLabel || selectedSeat.rowLabel}${data.seatNumber ?? selectedSeat.seatNumber}`,
-        amount: data.amount ?? selectedSeat.price ?? 0,
-        expiresAtMs,
-        idempotencyKey: crypto.randomUUID(),
       });
+      const order = orderRes.data;
+      const idempotencyKey = crypto.randomUUID();
       await refetch();
+
+      // 2. Open official Razorpay Checkout modal
+      const options = {
+        key: order.keyId,
+        amount: order.amountInPaise,
+        currency: order.currency || 'INR',
+        name: 'TicketEngine',
+        description: `${eventInfo?.name || 'Event'} · Seat ${order.seatLabel}`,
+        order_id: order.orderId,
+        prefill: {
+          name: user.fullName || '',
+          email: user.email || '',
+          contact: user.phoneNumber || '',
+        },
+        theme: {
+          color: '#4f46e5',
+        },
+        handler: async (response) => {
+          await verifyAndFinalize({
+            eventId,
+            seatId: selectedSeat.id,
+            seatLabel: order.seatLabel,
+            amountInRupees: order.amountInPaise / 100,
+            razorpayOrderId: response.razorpay_order_id,
+            razorpayPaymentId: response.razorpay_payment_id,
+            razorpaySignature: response.razorpay_signature,
+            idempotencyKey,
+          });
+        },
+        modal: {
+          ondismiss: async () => {
+            try {
+              await bookingService.releaseHold({ eventId, seatId: selectedSeat.id });
+            } catch {
+              // Ignore release errors
+            } finally {
+              setProcessing(false);
+              await refetch();
+            }
+          },
+        },
+      };
+
+      const rzp = new window.Razorpay(options);
+      rzp.on('payment.failed', async (failure) => {
+        setActionError(failure?.error?.description || 'Payment failed or was declined.');
+        try {
+          await bookingService.releaseHold({ eventId, seatId: selectedSeat.id });
+        } catch {
+          // Ignore release errors
+        } finally {
+          setProcessing(false);
+          await refetch();
+        }
+      });
+
+      rzp.open();
     } catch (err) {
       setActionError(err.message);
-      await refetch();
-    } finally {
-      setHoldingSeat(false);
-    }
-  };
-
-  const handleCancelHold = async () => {
-    if (!holdSession) return;
-    try {
-      await bookingService.releaseHold({ eventId: holdSession.eventId, seatId: holdSession.seatId });
-    } catch {
-      // Ignore release errors when closing modal
-    } finally {
-      setHoldSession(null);
-      setSelectedSeat(null);
+      setProcessing(false);
       await refetch();
     }
-  };
-
-  const executePaymentConfirmation = async (payload) => {
-    setPaying(true);
-    setActionError('');
-    try {
-      const res = await bookingService.confirmPayment(payload);
-      const data = res.data || {};
-
-      setLastBookingAttempt(payload);
-      setBookingBanner({
-        seatLabel: payload.seatLabel,
-        amountPaid: data.amountPaid ?? payload.amount,
-        paymentMethod: data.paymentMethod || payload.paymentMethod,
-        paymentReference: data.paymentReference,
-        isReplay: res.idempotentReplay,
-      });
-      setHoldSession(null);
-      setSelectedSeat(null);
-      await refetch();
-    } catch (err) {
-      setActionError(err.message);
-      await refetch();
-    } finally {
-      setPaying(false);
-    }
-  };
-
-  const handlePayAndBook = (e) => {
-    e.preventDefault();
-    if (!holdSession) return;
-
-    const paymentReference =
-      paymentMethod === 'UPI'
-        ? `UPI-${(upiId.trim() || 'INSTANT').slice(0, 18)}`
-        : paymentMethod === 'Card'
-        ? `CARD-XXXX-${cardLast4 || '4242'}`
-        : 'NETBANK-INSTANT';
-
-    executePaymentConfirmation({
-      eventId: holdSession.eventId,
-      seatId: holdSession.seatId,
-      seatLabel: holdSession.seatLabel,
-      amount: holdSession.amount,
-      paymentMethod,
-      paymentReference,
-      idempotencyKey: holdSession.idempotencyKey,
-    });
   };
 
   const handleSimulateRetry = () => {
     if (!lastBookingAttempt) return;
-    executePaymentConfirmation(lastBookingAttempt);
+    verifyAndFinalize(lastBookingAttempt);
   };
 
   const displayError = actionError || loadError;
@@ -208,7 +203,7 @@ export function SeatSelectionPage() {
           </div>
         )}
 
-        {displayError && !holdSession && (
+        {displayError && (
           <div className="mb-6 flex items-start gap-2.5 bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm p-4 rounded-2xl">
             <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
             <span>{displayError}</span>
@@ -233,10 +228,8 @@ export function SeatSelectionPage() {
                   </div>
                   <p className="text-xs text-slate-400 mt-1">
                     {bookingBanner.isReplay
-                      ? 'Duplicate payment request safely intercepted—no double charge or booking.'
-                      : `Paid via ${bookingBanner.paymentMethod}${
-                          bookingBanner.paymentReference ? ` (${bookingBanner.paymentReference})` : ''
-                        }. Your ticket is ready in My Tickets.`}
+                      ? 'Duplicate payment verification safely intercepted—no double booking created.'
+                      : `Verified via Razorpay (${bookingBanner.paymentReference}). Your ticket is ready in My Tickets.`}
                   </p>
                 </div>
               </div>
@@ -244,7 +237,7 @@ export function SeatSelectionPage() {
               <div className="flex items-center gap-2">
                 <button
                   onClick={handleSimulateRetry}
-                  disabled={paying}
+                  disabled={processing}
                   className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-medium px-3.5 py-2.5 rounded-xl transition cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
@@ -313,13 +306,13 @@ export function SeatSelectionPage() {
             </div>
           </div>
 
-          {/* Checkout Summary Card */}
+          {/* Checkout Card */}
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 h-fit flex flex-col justify-between">
             <div>
               <h2 className="text-lg font-bold text-white">Your Selection</h2>
               <p className="text-xs text-slate-400 mt-1">
                 {selectedSeat
-                  ? 'Seat will be locked for 5 minutes during payment.'
+                  ? 'Seat locks for 5 minutes while you pay securely via Razorpay.'
                   : 'Tap an available seat on the map to continue.'}
               </p>
 
@@ -331,7 +324,7 @@ export function SeatSelectionPage() {
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Ticket Price</span>
+                  <span className="text-slate-400">Total Payable</span>
                   <span className="font-semibold text-emerald-400">
                     {selectedSeat ? `₹${Number(selectedSeat.price).toFixed(2)}` : '—'}
                   </span>
@@ -341,24 +334,29 @@ export function SeatSelectionPage() {
 
             <button
               type="button"
-              disabled={!selectedSeat || holdingSeat}
-              onClick={handleStartCheckout}
+              disabled={!selectedSeat || processing}
+              onClick={handlePayWithRazorpay}
               className="mt-6 w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold py-3.5 rounded-xl shadow-lg shadow-indigo-600/20 transition cursor-pointer text-sm"
             >
-              {holdingSeat
-                ? 'Locking Seat...'
+              {processing
+                ? 'Opening Razorpay...'
                 : !user
                 ? 'Sign In to Pay & Reserve'
                 : selectedSeat
-                ? `Proceed to Pay · ₹${Number(selectedSeat.price).toFixed(2)}`
+                ? `Pay ₹${Number(selectedSeat.price).toFixed(2)} via Razorpay`
                 : 'Select a Seat'}
             </button>
+
+            <div className="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <span>UPI, Cards &amp; NetBanking secured by Razorpay</span>
+            </div>
           </div>
         </div>
       </div>
 
       {/* Sticky Bottom Action Bar on Mobile & Tablet */}
-      {selectedSeat && !holdSession && (
+      {selectedSeat && (
         <div className="lg:hidden fixed bottom-0 inset-x-0 bg-slate-950/95 backdrop-blur-xl border-t border-slate-800 px-4 py-3.5 z-40">
           <div className="max-w-5xl mx-auto flex items-center justify-between gap-4">
             <div>
@@ -370,124 +368,12 @@ export function SeatSelectionPage() {
             </div>
             <button
               type="button"
-              disabled={holdingSeat}
-              onClick={handleStartCheckout}
+              disabled={processing}
+              onClick={handlePayWithRazorpay}
               className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold px-6 py-3 rounded-xl text-sm shadow-lg shadow-indigo-600/20 transition cursor-pointer"
             >
-              {holdingSeat ? 'Locking...' : !user ? 'Sign In' : 'Pay & Reserve'}
+              {processing ? 'Opening...' : !user ? 'Sign In' : 'Pay via Razorpay'}
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* Two-Phase Payment Checkout Modal */}
-      {holdSession && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800">
-              <div>
-                <h2 className="text-lg font-bold text-white">Complete Seat Payment</h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Seat <span className="text-white font-semibold">{holdSession.seatLabel}</span> ·{' '}
-                  <span className="text-emerald-400 font-semibold">₹{Number(holdSession.amount).toFixed(2)}</span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleCancelHold}
-                disabled={paying}
-                className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="mt-4 flex items-center justify-between bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs px-3.5 py-2.5 rounded-xl">
-              <span className="inline-flex items-center gap-1.5">
-                <Clock className="w-4 h-4 shrink-0" />
-                Seat hold expires in
-              </span>
-              <span className="font-mono font-bold text-sm">{formatCountdown(remainingSeconds)}</span>
-            </div>
-
-            {actionError && (
-              <div className="mt-4 flex items-start gap-2 bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs p-3 rounded-xl">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{actionError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handlePayAndBook} className="mt-4 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-2">Select Payment Method</label>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { id: 'UPI', label: 'UPI', Icon: Smartphone },
-                    { id: 'Card', label: 'Card', Icon: CreditCard },
-                    { id: 'NetBanking', label: 'NetBanking', Icon: Building2 },
-                  ].map(({ id, label, Icon }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setPaymentMethod(id)}
-                      className={`flex flex-col items-center gap-1.5 py-3 px-2 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                        paymentMethod === id
-                          ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300'
-                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4" />
-                      <span>{label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {paymentMethod === 'UPI' && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1.5">UPI ID</label>
-                  <input
-                    type="text"
-                    value={upiId}
-                    onChange={(e) => setUpiId(e.target.value)}
-                    placeholder="anmol@okaxis"
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
-                  />
-                </div>
-              )}
-
-              {paymentMethod === 'Card' && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1.5">Last 4 Digits</label>
-                  <input
-                    type="text"
-                    maxLength={4}
-                    value={cardLast4}
-                    onChange={(e) => setCardLast4(e.target.value.replace(/\D/g, ''))}
-                    placeholder="4242"
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm font-mono text-white focus:outline-none focus:border-indigo-500"
-                  />
-                </div>
-              )}
-
-              <div className="flex gap-2.5 pt-2">
-                <button
-                  type="button"
-                  onClick={handleCancelHold}
-                  disabled={paying}
-                  className="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-medium rounded-xl transition cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={paying}
-                  className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold py-3 rounded-xl shadow-lg shadow-emerald-600/20 transition cursor-pointer text-sm"
-                >
-                  {paying ? 'Processing Payment...' : `Pay ₹${Number(holdSession.amount).toFixed(2)} & Confirm`}
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}
