@@ -16,11 +16,13 @@ public class AuthService : IAuthService
 {
     private readonly AppDbContext _db;
     private readonly IConfiguration _config;
+    private readonly IEmailSender _emailSender;
 
-    public AuthService(AppDbContext db, IConfiguration config)
+    public AuthService(AppDbContext db, IConfiguration config, IEmailSender emailSender)
     {
         _db = db;
         _config = config;
+        _emailSender = emailSender;
     }
 
     public async Task<SendOtpResponse> SendOtpAsync(SendOtpRequest request, CancellationToken ct = default)
@@ -29,7 +31,6 @@ public class AuthService : IAuthService
         if (string.IsNullOrWhiteSpace(phone) || phone.Length < 10)
             throw new ArgumentException("Please provide a valid phone number (e.g., +919876543210).");
 
-        // Invalidate any previous unverified OTPs for this phone
         var existingOtps = await _db.PhoneOtpVerifications
             .Where(p => p.PhoneNumber == phone && !p.IsVerified)
             .ToListAsync(ct);
@@ -52,10 +53,9 @@ public class AuthService : IAuthService
         _db.PhoneOtpVerifications.Add(record);
         await _db.SaveChangesAsync(ct);
 
-        // Return DemoOtp when DemoMode is enabled (default true for portfolio testing without paid SMS gateway)
         var demoMode = !string.Equals(_config["Otp:DemoMode"], "false", StringComparison.OrdinalIgnoreCase);
         return new SendOtpResponse(
-            Message: "OTP sent successfully.",
+            Message: "Mobile OTP sent successfully.",
             ExpiresInSeconds: 300,
             DemoOtp: demoMode ? otp : null
         );
@@ -70,7 +70,7 @@ public class AuthService : IAuthService
             .FirstOrDefaultAsync(ct);
 
         if (record is null || record.ExpiresAtUtc < DateTime.UtcNow)
-            throw new InvalidOperationException("OTP expired or not requested. Please request a new OTP.");
+            throw new InvalidOperationException("Mobile OTP expired or not requested. Please request a new OTP.");
 
         if (record.AttemptCount >= 3)
             throw new InvalidOperationException("Maximum OTP verification attempts exceeded. Please request a new OTP.");
@@ -80,13 +80,12 @@ public class AuthService : IAuthService
         if (!BCrypt.Net.BCrypt.Verify(request.Otp.Trim(), record.OtpHash))
         {
             await _db.SaveChangesAsync(ct);
-            throw new UnauthorizedAccessException("Invalid OTP code.");
+            throw new UnauthorizedAccessException("Invalid mobile OTP code.");
         }
 
         record.IsVerified = true;
         await _db.SaveChangesAsync(ct);
 
-        // If user already exists, log them in directly
         var existingUser = await _db.Users.AsNoTracking()
             .FirstOrDefaultAsync(u => u.PhoneNumber == phone, ct);
 
@@ -98,27 +97,109 @@ public class AuthService : IAuthService
             );
         }
 
-        // Otherwise, issue a short-lived 10-minute RegistrationToken proving phone ownership
-        var regToken = GenerateRegistrationToken(phone);
+        var regToken = GenerateScopedToken("phone", phone, "phone_registration", minutes: 15);
         return new VerifyOtpResponse(
             IsExistingUser: false,
             RegistrationToken: regToken
         );
     }
 
+    public async Task<SendOtpResponse> SendEmailOtpAsync(SendEmailOtpRequest request, CancellationToken ct = default)
+    {
+        var email = (request.Email ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(email) || !email.Contains('@') || !email.Contains('.'))
+            throw new ArgumentException("Please provide a valid email address.");
+
+        var emailAlreadyRegistered = await _db.Users.AnyAsync(u => u.Email == email, ct);
+        if (emailAlreadyRegistered)
+            throw new InvalidOperationException("An account with this email already exists. Please sign in instead.");
+
+        var lookupKey = BuildEmailLookupKey(email);
+
+        var existingOtps = await _db.PhoneOtpVerifications
+            .Where(p => p.PhoneNumber == lookupKey && !p.IsVerified)
+            .ToListAsync(ct);
+
+        if (existingOtps.Count > 0)
+            _db.PhoneOtpVerifications.RemoveRange(existingOtps);
+
+        var otp = RandomNumberGenerator.GetInt32(100000, 999999).ToString();
+
+        var record = new PhoneOtpVerification
+        {
+            Id = Guid.NewGuid(),
+            PhoneNumber = lookupKey,
+            OtpHash = BCrypt.Net.BCrypt.HashPassword(otp),
+            ExpiresAtUtc = DateTime.UtcNow.AddMinutes(5),
+            AttemptCount = 0,
+            IsVerified = false
+        };
+
+        _db.PhoneOtpVerifications.Add(record);
+        await _db.SaveChangesAsync(ct);
+
+        if (_emailSender.IsConfigured)
+        {
+            await _emailSender.SendOtpEmailAsync(email, otp, ct);
+            return new SendOtpResponse(
+                Message: $"Verification code sent to {email}. Check your inbox.",
+                ExpiresInSeconds: 300,
+                DemoOtp: null
+            );
+        }
+
+        // Local dev fallback only when Brevo:ApiKey is not set
+        return new SendOtpResponse(
+            Message: "Email OTP generated (local fallback).",
+            ExpiresInSeconds: 300,
+            DemoOtp: otp
+        );
+    }
+
+    public async Task<VerifyEmailOtpResponse> VerifyEmailOtpAsync(VerifyEmailOtpRequest request, CancellationToken ct = default)
+    {
+        var email = (request.Email ?? string.Empty).Trim().ToLowerInvariant();
+        var lookupKey = BuildEmailLookupKey(email);
+
+        var record = await _db.PhoneOtpVerifications
+            .Where(p => p.PhoneNumber == lookupKey && !p.IsVerified)
+            .OrderByDescending(p => p.CreatedAtUtc)
+            .FirstOrDefaultAsync(ct);
+
+        if (record is null || record.ExpiresAtUtc < DateTime.UtcNow)
+            throw new InvalidOperationException("Email OTP expired or not requested. Please request a new code.");
+
+        if (record.AttemptCount >= 3)
+            throw new InvalidOperationException("Maximum email OTP attempts exceeded. Please request a new code.");
+
+        record.AttemptCount++;
+
+        if (!BCrypt.Net.BCrypt.Verify(request.Otp.Trim(), record.OtpHash))
+        {
+            await _db.SaveChangesAsync(ct);
+            throw new UnauthorizedAccessException("Invalid email verification code.");
+        }
+
+        record.IsVerified = true;
+        await _db.SaveChangesAsync(ct);
+
+        var emailToken = GenerateScopedToken("email", email, "email_registration", minutes: 15);
+        return new VerifyEmailOtpResponse(emailToken);
+    }
+
     public async Task<AuthResponse> CompleteRegistrationAsync(CompleteRegistrationRequest request, CancellationToken ct = default)
     {
-        var verifiedPhone = ValidateRegistrationToken(request.RegistrationToken);
+        var verifiedPhone = ValidateScopedToken(request.RegistrationToken, "phone", "phone_registration");
+        var verifiedEmail = ValidateScopedToken(request.EmailVerificationToken, "email", "email_registration");
 
         if (string.IsNullOrWhiteSpace(request.FullName) ||
-            string.IsNullOrWhiteSpace(request.Email) ||
             string.IsNullOrWhiteSpace(request.Password) ||
             request.Password.Length < 6)
         {
-            throw new ArgumentException("Full name, valid email, and password (min 6 characters) are required.");
+            throw new ArgumentException("Full name and password (min 6 characters) are required.");
         }
 
-        var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+        var normalizedEmail = verifiedEmail.Trim().ToLowerInvariant();
 
         var exists = await _db.Users.AnyAsync(
             u => u.PhoneNumber == verifiedPhone || u.Email == normalizedEmail, ct);
@@ -216,29 +297,29 @@ public class AuthService : IAuthService
         return new AuthResponse(jwt, user.Id, user.FullName, user.Email, user.PhoneNumber, user.Role);
     }
 
-    private string GenerateRegistrationToken(string phoneNumber)
+    private string GenerateScopedToken(string claimName, string claimValue, string purpose, int minutes)
     {
         var key = GetSigningKey();
         var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
         var claims = new[]
         {
-            new Claim("phone", phoneNumber),
-            new Claim("purpose", "phone_registration")
+            new Claim(claimName, claimValue),
+            new Claim("purpose", purpose)
         };
 
         var token = new JwtSecurityToken(
             issuer: _config["Jwt:Issuer"] ?? "TicketEngine",
             audience: _config["Jwt:Audience"] ?? "TicketEngineUsers",
             claims: claims,
-            expires: DateTime.UtcNow.AddMinutes(10),
+            expires: DateTime.UtcNow.AddMinutes(minutes),
             signingCredentials: creds
         );
 
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
 
-    private string ValidateRegistrationToken(string registrationToken)
+    private string ValidateScopedToken(string token, string expectedClaimName, string expectedPurpose)
     {
         var handler = new JwtSecurityTokenHandler();
         var parameters = new TokenValidationParameters
@@ -253,20 +334,26 @@ public class AuthService : IAuthService
             ClockSkew = TimeSpan.FromSeconds(30)
         };
 
-        var principal = handler.ValidateToken(registrationToken, parameters, out _);
+        var principal = handler.ValidateToken(token, parameters, out _);
         var purpose = principal.FindFirst("purpose")?.Value;
-        var phone = principal.FindFirst("phone")?.Value;
+        var value = principal.FindFirst(expectedClaimName)?.Value;
 
-        if (purpose != "phone_registration" || string.IsNullOrWhiteSpace(phone))
-            throw new UnauthorizedAccessException("Invalid registration token.");
+        if (purpose != expectedPurpose || string.IsNullOrWhiteSpace(value))
+            throw new UnauthorizedAccessException("Invalid or expired verification token.");
 
-        return phone;
+        return value;
     }
 
     private SymmetricSecurityKey GetSigningKey()
     {
         var secret = _config["Jwt:SecretKey"] ?? "TicketEngine_SuperSecret_ProductionKey_2026_ChangeMe!";
         return new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secret));
+    }
+
+    private static string BuildEmailLookupKey(string normalizedEmail)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalizedEmail));
+        return "em:" + Convert.ToHexString(hash)[..16];
     }
 
     private static string NormalizePhone(string phone)

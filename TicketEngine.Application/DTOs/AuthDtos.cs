@@ -12,8 +12,15 @@ public record VerifyOtpResponse(
     AuthResponse? Auth = null
 );
 
+public record SendEmailOtpRequest(string Email);
+
+public record VerifyEmailOtpRequest(string Email, string Otp);
+
+public record VerifyEmailOtpResponse(string EmailVerificationToken);
+
 public record CompleteRegistrationRequest(
     string RegistrationToken,
+    string EmailVerificationToken,
     string FullName,
     string Email,
     string Password

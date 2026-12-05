@@ -22,10 +22,24 @@ export const authService = {
       skipAuthRedirect: true,
     }),
 
-  registerCustomer: ({ registrationToken, fullName, email, password }) =>
+  sendEmailOtp: (email) =>
+    httpRequest('/api/auth/send-email-otp', {
+      method: 'POST',
+      body: { email },
+      skipAuthRedirect: true,
+    }),
+
+  verifyEmailOtp: (email, otpCode) =>
+    httpRequest('/api/auth/verify-email-otp', {
+      method: 'POST',
+      body: { email, otp: otpCode },
+      skipAuthRedirect: true,
+    }),
+
+  registerCustomer: ({ registrationToken, emailVerificationToken, fullName, email, password }) =>
     httpRequest('/api/auth/register', {
       method: 'POST',
-      body: { registrationToken, fullName, email, password },
+      body: { registrationToken, emailVerificationToken, fullName, email, password },
       skipAuthRedirect: true,
     }),
 
