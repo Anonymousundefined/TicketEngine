@@ -16,7 +16,7 @@ public class BookingService : IBookingService
     {
         "UPI",
         "Card",
-        "NetBanking"
+        "NetBanking", "Razorpay"
     };
 
     private readonly AppDbContext _db;
