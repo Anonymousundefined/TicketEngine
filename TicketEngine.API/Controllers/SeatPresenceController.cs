@@ -14,7 +14,12 @@ public sealed class SeatPresenceController : ControllerBase
         _presence = presence;
     }
 
-    public sealed record SeatHeartbeatRequest(Guid EventId, Guid? SeatId, string SessionId);
+    public sealed record SeatHeartbeatRequest(
+        Guid EventId,
+        Guid? SeatId,
+        Guid? PreviousSeatId,
+        string SessionId
+    );
 
     [HttpPost("heartbeat")]
     public IActionResult Heartbeat([FromBody] SeatHeartbeatRequest request)
@@ -25,6 +30,13 @@ public sealed class SeatPresenceController : ControllerBase
         var sessionKey = request.SessionId.Trim();
         if (sessionKey.Length > 64)
             sessionKey = sessionKey[..64];
+
+        if (request.PreviousSeatId.HasValue &&
+            request.PreviousSeatId.Value != Guid.Empty &&
+            request.PreviousSeatId != request.SeatId)
+        {
+            _presence.ClearSessionSeat(request.EventId, request.PreviousSeatId.Value, sessionKey);
+        }
 
         if (request.SeatId.HasValue && request.SeatId.Value != Guid.Empty)
         {

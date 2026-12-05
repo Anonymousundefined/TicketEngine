@@ -4,11 +4,10 @@ namespace TicketEngine.Infrastructure.Services;
 
 public sealed class SeatPresenceService
 {
-    private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(25);
+    private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(10);
 
     private sealed record PresenceEntry(DateTime ExpiresAtUtc);
 
-    // Key: "{eventId}:{seatId}:{sessionId}"
     private readonly ConcurrentDictionary<string, PresenceEntry> _entries = new();
 
     public void Touch(Guid eventId, Guid seatId, string sessionId)

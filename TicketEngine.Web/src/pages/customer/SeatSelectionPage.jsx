@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -42,6 +42,7 @@ export function SeatSelectionPage() {
   const [bookingBanner, setBookingBanner] = useState(null);
 
   const [presenceCounts, setPresenceCounts] = useState({});
+  const prevSeatIdRef = useRef(null);
   const sessionId = useMemo(() => {
     let id = sessionStorage.getItem("te_seat_session_id");
     if (!id) {
@@ -54,14 +55,21 @@ export function SeatSelectionPage() {
   useEffect(() => {
     if (!eventId) return;
     let active = true;
+    const currentSeatId = selectedSeat?.id || null;
+    const previousSeatId =
+      prevSeatIdRef.current && prevSeatIdRef.current !== currentSeatId
+        ? prevSeatIdRef.current
+        : null;
+    prevSeatIdRef.current = currentSeatId;
 
-    const sendHeartbeatAndPoll = async () => {
+    const sendHeartbeatAndPoll = async (prevIdToClear = null) => {
       try {
         const res = await httpRequest("/api/seat-presence/heartbeat", {
           method: "POST",
           body: {
             eventId,
-            seatId: selectedSeat?.id || null,
+            seatId: currentSeatId,
+            previousSeatId: prevIdToClear,
             sessionId,
           },
           skipAuthRedirect: true,
@@ -74,8 +82,8 @@ export function SeatSelectionPage() {
       }
     };
 
-    sendHeartbeatAndPoll();
-    const interval = window.setInterval(sendHeartbeatAndPoll, 5000);
+    sendHeartbeatAndPoll(previousSeatId);
+    const interval = window.setInterval(() => sendHeartbeatAndPoll(null), 2000);
 
     return () => {
       active = false;
