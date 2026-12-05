@@ -1,28 +1,17 @@
 namespace TicketEngine.Application.DTOs;
 
-public record SendOtpRequest(string PhoneNumber);
-
-public record SendOtpResponse(string Message, int ExpiresInSeconds, string? DemoOtp = null);
-
-public record VerifyOtpRequest(string PhoneNumber, string Otp);
-
-public record VerifyOtpResponse(
-    bool IsExistingUser,
-    string? RegistrationToken = null,
-    AuthResponse? Auth = null
-);
-
 public record SendEmailOtpRequest(string Email);
+
+public record SendEmailOtpResponse(string Message, int ExpiresInSeconds);
 
 public record VerifyEmailOtpRequest(string Email, string Otp);
 
 public record VerifyEmailOtpResponse(string EmailVerificationToken);
 
 public record CompleteRegistrationRequest(
-    string RegistrationToken,
     string EmailVerificationToken,
     string FullName,
-    string Email,
+    string PhoneNumber,
     string Password
 );
 

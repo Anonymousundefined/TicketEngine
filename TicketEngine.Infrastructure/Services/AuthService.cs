@@ -2,6 +2,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
@@ -25,86 +26,7 @@ public class AuthService : IAuthService
         _emailSender = emailSender;
     }
 
-    public async Task<SendOtpResponse> SendOtpAsync(SendOtpRequest request, CancellationToken ct = default)
-    {
-        var phone = NormalizePhone(request.PhoneNumber);
-        if (string.IsNullOrWhiteSpace(phone) || phone.Length < 10)
-            throw new ArgumentException("Please provide a valid phone number (e.g., +919876543210).");
-
-        var existingOtps = await _db.PhoneOtpVerifications
-            .Where(p => p.PhoneNumber == phone && !p.IsVerified)
-            .ToListAsync(ct);
-
-        if (existingOtps.Count > 0)
-            _db.PhoneOtpVerifications.RemoveRange(existingOtps);
-
-        var otp = RandomNumberGenerator.GetInt32(100000, 999999).ToString();
-
-        var record = new PhoneOtpVerification
-        {
-            Id = Guid.NewGuid(),
-            PhoneNumber = phone,
-            OtpHash = BCrypt.Net.BCrypt.HashPassword(otp),
-            ExpiresAtUtc = DateTime.UtcNow.AddMinutes(5),
-            AttemptCount = 0,
-            IsVerified = false
-        };
-
-        _db.PhoneOtpVerifications.Add(record);
-        await _db.SaveChangesAsync(ct);
-
-        var demoMode = !string.Equals(_config["Otp:DemoMode"], "false", StringComparison.OrdinalIgnoreCase);
-        return new SendOtpResponse(
-            Message: "Mobile OTP sent successfully.",
-            ExpiresInSeconds: 300,
-            DemoOtp: demoMode ? otp : null
-        );
-    }
-
-    public async Task<VerifyOtpResponse> VerifyOtpAsync(VerifyOtpRequest request, CancellationToken ct = default)
-    {
-        var phone = NormalizePhone(request.PhoneNumber);
-        var record = await _db.PhoneOtpVerifications
-            .Where(p => p.PhoneNumber == phone && !p.IsVerified)
-            .OrderByDescending(p => p.CreatedAtUtc)
-            .FirstOrDefaultAsync(ct);
-
-        if (record is null || record.ExpiresAtUtc < DateTime.UtcNow)
-            throw new InvalidOperationException("Mobile OTP expired or not requested. Please request a new OTP.");
-
-        if (record.AttemptCount >= 3)
-            throw new InvalidOperationException("Maximum OTP verification attempts exceeded. Please request a new OTP.");
-
-        record.AttemptCount++;
-
-        if (!BCrypt.Net.BCrypt.Verify(request.Otp.Trim(), record.OtpHash))
-        {
-            await _db.SaveChangesAsync(ct);
-            throw new UnauthorizedAccessException("Invalid mobile OTP code.");
-        }
-
-        record.IsVerified = true;
-        await _db.SaveChangesAsync(ct);
-
-        var existingUser = await _db.Users.AsNoTracking()
-            .FirstOrDefaultAsync(u => u.PhoneNumber == phone, ct);
-
-        if (existingUser is not null)
-        {
-            return new VerifyOtpResponse(
-                IsExistingUser: true,
-                Auth: BuildAuthResponse(existingUser)
-            );
-        }
-
-        var regToken = GenerateScopedToken("phone", phone, "phone_registration", minutes: 15);
-        return new VerifyOtpResponse(
-            IsExistingUser: false,
-            RegistrationToken: regToken
-        );
-    }
-
-    public async Task<SendOtpResponse> SendEmailOtpAsync(SendEmailOtpRequest request, CancellationToken ct = default)
+    public async Task<SendEmailOtpResponse> SendEmailOtpAsync(SendEmailOtpRequest request, CancellationToken ct = default)
     {
         var email = (request.Email ?? string.Empty).Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(email) || !email.Contains('@') || !email.Contains('.'))
@@ -113,6 +35,9 @@ public class AuthService : IAuthService
         var emailAlreadyRegistered = await _db.Users.AnyAsync(u => u.Email == email, ct);
         if (emailAlreadyRegistered)
             throw new InvalidOperationException("An account with this email already exists. Please sign in instead.");
+
+        if (!_emailSender.IsConfigured)
+            throw new InvalidOperationException("Email verification service is not configured.");
 
         var lookupKey = BuildEmailLookupKey(email);
 
@@ -138,21 +63,11 @@ public class AuthService : IAuthService
         _db.PhoneOtpVerifications.Add(record);
         await _db.SaveChangesAsync(ct);
 
-        if (_emailSender.IsConfigured)
-        {
-            await _emailSender.SendOtpEmailAsync(email, otp, ct);
-            return new SendOtpResponse(
-                Message: $"Verification code sent to {email}. Check your inbox.",
-                ExpiresInSeconds: 300,
-                DemoOtp: null
-            );
-        }
+        await _emailSender.SendOtpEmailAsync(email, otp, ct);
 
-        // Local dev fallback only when Brevo:ApiKey is not set
-        return new SendOtpResponse(
-            Message: "Email OTP generated (local fallback).",
-            ExpiresInSeconds: 300,
-            DemoOtp: otp
+        return new SendEmailOtpResponse(
+            Message: $"Verification code sent to {email}. Check your inbox.",
+            ExpiresInSeconds: 300
         );
     }
 
@@ -167,17 +82,17 @@ public class AuthService : IAuthService
             .FirstOrDefaultAsync(ct);
 
         if (record is null || record.ExpiresAtUtc < DateTime.UtcNow)
-            throw new InvalidOperationException("Email OTP expired or not requested. Please request a new code.");
+            throw new InvalidOperationException("Verification code expired or not requested. Please request a new code.");
 
         if (record.AttemptCount >= 3)
-            throw new InvalidOperationException("Maximum email OTP attempts exceeded. Please request a new code.");
+            throw new InvalidOperationException("Maximum verification attempts exceeded. Please request a new code.");
 
         record.AttemptCount++;
 
         if (!BCrypt.Net.BCrypt.Verify(request.Otp.Trim(), record.OtpHash))
         {
             await _db.SaveChangesAsync(ct);
-            throw new UnauthorizedAccessException("Invalid email verification code.");
+            throw new UnauthorizedAccessException("Invalid verification code.");
         }
 
         record.IsVerified = true;
@@ -189,29 +104,28 @@ public class AuthService : IAuthService
 
     public async Task<AuthResponse> CompleteRegistrationAsync(CompleteRegistrationRequest request, CancellationToken ct = default)
     {
-        var verifiedPhone = ValidateScopedToken(request.RegistrationToken, "phone", "phone_registration");
         var verifiedEmail = ValidateScopedToken(request.EmailVerificationToken, "email", "email_registration");
 
-        if (string.IsNullOrWhiteSpace(request.FullName) ||
-            string.IsNullOrWhiteSpace(request.Password) ||
-            request.Password.Length < 6)
-        {
-            throw new ArgumentException("Full name and password (min 6 characters) are required.");
-        }
+        if (string.IsNullOrWhiteSpace(request.FullName) || request.FullName.Trim().Length < 2)
+            throw new ArgumentException("Please enter your full name.");
 
+        if (string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 6)
+            throw new ArgumentException("Password must be at least 6 characters.");
+
+        var normalizedPhone = NormalizeAndValidatePhone(request.PhoneNumber);
         var normalizedEmail = verifiedEmail.Trim().ToLowerInvariant();
 
-        var exists = await _db.Users.AnyAsync(
-            u => u.PhoneNumber == verifiedPhone || u.Email == normalizedEmail, ct);
+        if (await _db.Users.AnyAsync(u => u.Email == normalizedEmail, ct))
+            throw new InvalidOperationException("An account with this email already exists.");
 
-        if (exists)
-            throw new InvalidOperationException("An account with this phone number or email already exists.");
+        if (await _db.Users.AnyAsync(u => u.PhoneNumber == normalizedPhone, ct))
+            throw new InvalidOperationException("This mobile number is already registered to another account.");
 
         var user = new User
         {
             Id = Guid.NewGuid(),
             FullName = request.FullName.Trim(),
-            PhoneNumber = verifiedPhone,
+            PhoneNumber = normalizedPhone,
             Email = normalizedEmail,
             PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
             Role = "Customer",
@@ -356,11 +270,15 @@ public class AuthService : IAuthService
         return "em:" + Convert.ToHexString(hash)[..16];
     }
 
-    private static string NormalizePhone(string phone)
+    private static string NormalizeAndValidatePhone(string phone)
     {
-        var cleaned = new string(phone.Where(c => char.IsDigit(c) || c == '+').ToArray());
+        var cleaned = new string((phone ?? string.Empty).Where(c => char.IsDigit(c) || c == '+').ToArray());
         if (!cleaned.StartsWith('+') && cleaned.Length == 10)
             cleaned = "+91" + cleaned;
+
+        if (!Regex.IsMatch(cleaned, @"^\+[1-9]\d{9,14}$"))
+            throw new ArgumentException("Please enter a valid mobile number with country code (e.g., +919876543210).");
+
         return cleaned;
     }
 }

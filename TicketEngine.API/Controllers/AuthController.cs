@@ -15,43 +15,9 @@ public class AuthController : ControllerBase
         _authService = authService;
     }
 
-    // Step 1A (Customer): Request 6-digit Mobile OTP
-    [HttpPost("send-otp")]
-    public async Task<ActionResult<SendOtpResponse>> SendOtp([FromBody] SendOtpRequest request, CancellationToken ct)
-    {
-        try
-        {
-            var result = await _authService.SendOtpAsync(request, ct);
-            return Ok(result);
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { error = ex.Message });
-        }
-    }
-
-    // Step 1B (Customer): Verify Mobile OTP -> returns AuthResponse if existing user, or RegistrationToken if new
-    [HttpPost("verify-otp")]
-    public async Task<ActionResult<VerifyOtpResponse>> VerifyOtp([FromBody] VerifyOtpRequest request, CancellationToken ct)
-    {
-        try
-        {
-            var result = await _authService.VerifyOtpAsync(request, ct);
-            return Ok(result);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { error = ex.Message });
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            return Unauthorized(new { error = ex.Message });
-        }
-    }
-
-    // Step 2A (Customer): Send real 6-digit Email OTP via Brevo
+    // Step 1A (Customer): Send real 6-digit Email OTP via Brevo
     [HttpPost("send-email-otp")]
-    public async Task<ActionResult<SendOtpResponse>> SendEmailOtp([FromBody] SendEmailOtpRequest request, CancellationToken ct)
+    public async Task<ActionResult<SendEmailOtpResponse>> SendEmailOtp([FromBody] SendEmailOtpRequest request, CancellationToken ct)
     {
         try
         {
@@ -68,7 +34,7 @@ public class AuthController : ControllerBase
         }
     }
 
-    // Step 2B (Customer): Verify Email OTP -> returns signed EmailVerificationToken
+    // Step 1B (Customer): Verify Email OTP -> returns signed EmailVerificationToken
     [HttpPost("verify-email-otp")]
     public async Task<ActionResult<VerifyEmailOtpResponse>> VerifyEmailOtp([FromBody] VerifyEmailOtpRequest request, CancellationToken ct)
     {
@@ -87,7 +53,7 @@ public class AuthController : ControllerBase
         }
     }
 
-    // Step 3 (Customer): Complete profile using BOTH verified Mobile & Email tokens
+    // Step 2 (Customer): Complete profile using verified Email token + validated unique Mobile Number
     [HttpPost("register")]
     public async Task<ActionResult<AuthResponse>> CompleteRegistration([FromBody] CompleteRegistrationRequest request, CancellationToken ct)
     {
@@ -106,7 +72,7 @@ public class AuthController : ControllerBase
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException || ex is Microsoft.IdentityModel.Tokens.SecurityTokenException)
         {
-            return Unauthorized(new { error = "Invalid or expired verification token. Please verify your phone and email again." });
+            return Unauthorized(new { error = "Invalid or expired email verification token. Please verify your email again." });
         }
     }
 
