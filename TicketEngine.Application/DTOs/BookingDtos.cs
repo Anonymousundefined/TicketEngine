@@ -9,7 +9,36 @@ public record SeatDto(Guid Id, string RowLabel, int SeatNumber, decimal Price, s
 // UserId is no longer passed in the body—it is extracted securely from the JWT token!
 public record BookSeatRequest(Guid EventId, Guid SeatId);
 
-public record BookingResponse(Guid BookingId, Guid EventId, Guid SeatId, string UserId, decimal AmountPaid, DateTime BookedAtUtc);
+public record HoldSeatRequest(Guid EventId, Guid SeatId);
+
+public record HoldSeatResponse(
+    Guid EventId,
+    Guid SeatId,
+    string RowLabel,
+    int SeatNumber,
+    decimal Amount,
+    DateTime HoldExpiresAtUtc
+);
+
+public record ReleaseSeatHoldRequest(Guid EventId, Guid SeatId);
+
+public record ConfirmPaymentRequest(
+    Guid EventId,
+    Guid SeatId,
+    string PaymentMethod,
+    string? PaymentReference = null
+);
+
+public record BookingResponse(
+    Guid BookingId,
+    Guid EventId,
+    Guid SeatId,
+    string UserId,
+    decimal AmountPaid,
+    DateTime BookedAtUtc,
+    string? PaymentMethod = null,
+    string? PaymentReference = null
+);
 
 public record BookingResult(int StatusCode, string JsonBody, bool IsDuplicate = false);
 
