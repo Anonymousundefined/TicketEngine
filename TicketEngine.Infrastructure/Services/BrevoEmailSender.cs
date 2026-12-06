@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.Extensions.Configuration;
+using TicketEngine.Application.DTOs;
 using TicketEngine.Application.Interfaces;
 
 namespace TicketEngine.Infrastructure.Services;
@@ -11,13 +12,15 @@ public class BrevoEmailSender : IEmailSender
     private readonly string? _apiKey;
     private readonly string _senderEmail;
     private readonly string _senderName;
+    private readonly IPdfTicketGenerator _pdfTicketGenerator;
 
-    public BrevoEmailSender(HttpClient httpClient, IConfiguration config)
+    public BrevoEmailSender(HttpClient httpClient, IConfiguration config, IPdfTicketGenerator pdfTicketGenerator)
     {
         _httpClient = httpClient;
         _apiKey = config["Brevo:ApiKey"];
         _senderEmail = config["Brevo:SenderEmail"] ?? "noreply@ticketengine.app";
         _senderName = config["Brevo:SenderName"] ?? "TicketEngine";
+        _pdfTicketGenerator = pdfTicketGenerator;
     }
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(_apiKey);
@@ -72,6 +75,25 @@ public class BrevoEmailSender : IEmailSender
             : $"TE-{primaryBookingId.ToString("N")[..8].ToUpperInvariant()}";
         var formattedDate = model.StartsAtUtc.ToString("ddd, MMM dd, yyyy · HH:mm 'UTC'");
         var formattedAmount = $"₹{model.TotalAmountPaid:0.00}";
+        var seatsSummary = model.SeatLabels.Count > 0 ? string.Join(", ", model.SeatLabels) : "Assigned Seat";
+
+        var passDto = new BookingTicketPassDto(
+            BookingId: primaryBookingId == Guid.Empty ? Guid.NewGuid() : primaryBookingId,
+            EventId: Guid.Empty,
+            EventTitle: model.EventTitle,
+            Venue: model.Venue,
+            StartsAtUtc: model.StartsAtUtc,
+            SeatLabel: seatsSummary,
+            AmountPaid: model.TotalAmountPaid,
+            PaymentReference: model.PaymentReference,
+            BookedAtUtc: model.BookedAtUtc,
+            HolderName: model.CustomerName,
+            HolderEmail: model.ToEmail,
+            PassCode: ticketCode
+        );
+        var pdfBytes = _pdfTicketGenerator.GenerateTicketPdf(passDto);
+        var base64Pdf = Convert.ToBase64String(pdfBytes);
+        var attachmentFileName = $"TicketEngine-Pass-{ticketCode}.pdf";
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.brevo.com/v3/smtp/email");
         request.Headers.Add("api-key", _apiKey);
@@ -82,6 +104,14 @@ public class BrevoEmailSender : IEmailSender
             sender = new { name = _senderName, email = _senderEmail },
             to = new[] { new { name = model.CustomerName, email = model.ToEmail } },
             subject = $"Your TicketEngine Pass: {model.EventTitle} ({string.Join(", ", model.SeatLabels)})",
+            attachment = new[]
+            {
+                new
+                {
+                    content = base64Pdf,
+                    name = attachmentFileName
+                }
+            },
             htmlContent = $@"
                 <div style=""font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; background: #090d16; color: #f8fafc;"">
                     <div style=""background: #0f172a; border: 1px solid #1e293b; border-radius: 16px; overflow: hidden;"">
