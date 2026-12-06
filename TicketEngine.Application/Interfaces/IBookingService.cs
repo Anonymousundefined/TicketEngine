@@ -13,4 +13,10 @@ public interface IBookingService
     Task<BookingResult> BookSeatAsync(BookSeatRequest request, string userId, string idempotencyKey, CancellationToken ct = default);
     Task<IReadOnlyList<UserBookingDto>> GetUserBookingsAsync(string userId, CancellationToken ct = default);
     Task<IReadOnlyList<AdminEventBookingDto>> GetEventBookingsForAdminAsync(Guid eventId, CancellationToken ct = default);
+    Task<(BookingTicketPassDto? Pass, bool Forbidden)> GetBookingPassAsync(Guid bookingId, string userId, bool isAdmin, CancellationToken ct = default);
+}
+
+public interface IPdfTicketGenerator
+{
+    byte[] GenerateTicketPdf(BookingTicketPassDto pass);
 }

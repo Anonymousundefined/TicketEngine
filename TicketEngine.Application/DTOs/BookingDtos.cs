@@ -64,3 +64,17 @@ public record AdminEventBookingDto(
     decimal AmountPaid,
     DateTime BookedAtUtc
 );
+public record BookingTicketPassDto(
+    Guid BookingId,
+    Guid EventId,
+    string EventTitle,
+    string Venue,
+    DateTime StartsAtUtc,
+    string SeatLabel,
+    decimal AmountPaid,
+    string PaymentReference,
+    DateTime BookedAtUtc,
+    string HolderName,
+    string HolderEmail,
+    string PassCode
+);

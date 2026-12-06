@@ -32,6 +32,7 @@ builder.Services.AddSingleton<SeatPresenceService>();
 builder.Services.AddSingleton<OutboxQueue>();
 builder.Services.AddHostedService<OutboxWorkerService>();
 builder.Services.AddScoped<IBookingService, BookingService>();
+builder.Services.AddScoped<IPdfTicketGenerator, PdfTicketGenerator>();
 builder.Services.AddHttpClient<IEmailSender, BrevoEmailSender>();
 builder.Services.AddHttpClient<IRazorpayPaymentService, RazorpayPaymentService>();
 builder.Services.AddScoped<IAuthService, AuthService>();

@@ -521,6 +521,55 @@ public class BookingService : IBookingService
         }
     }
 
+    public async Task<(BookingTicketPassDto? Pass, bool Forbidden)> GetBookingPassAsync(
+        Guid bookingId,
+        string userId,
+        bool isAdmin,
+        CancellationToken ct = default)
+    {
+        var booking = await _db.Bookings
+            .AsNoTracking()
+            .FirstOrDefaultAsync(b => b.Id == bookingId, ct);
+
+        if (booking is null)
+            return (null, false);
+
+        if (!isAdmin && !string.Equals(booking.UserId, userId, StringComparison.Ordinal))
+            return (null, true);
+
+        var seat = await _db.Seats
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == booking.SeatId, ct);
+
+        var ev = await _db.Events
+            .AsNoTracking()
+            .FirstOrDefaultAsync(e => e.Id == booking.EventId, ct);
+
+        var user = Guid.TryParse(booking.UserId, out var parsedUid)
+            ? await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == parsedUid, ct)
+            : null;
+
+        var seatLabel = seat is not null ? $"{seat.RowLabel}{seat.SeatNumber}" : booking.SeatId.ToString()[..8];
+        var passCode = $"TE-{booking.Id.ToString("N")[..8].ToUpperInvariant()}";
+
+        var pass = new BookingTicketPassDto(
+            BookingId: booking.Id,
+            EventId: booking.EventId,
+            EventTitle: ev?.Title ?? "Event",
+            Venue: ev?.Venue ?? "Venue",
+            StartsAtUtc: ev?.StartsAtUtc ?? booking.BookedAtUtc,
+            SeatLabel: seatLabel,
+            AmountPaid: booking.AmountPaid,
+            PaymentReference: booking.IdempotencyKey,
+            BookedAtUtc: booking.BookedAtUtc,
+            HolderName: user?.FullName ?? "Ticket Holder",
+            HolderEmail: user?.Email ?? string.Empty,
+            PassCode: passCode
+        );
+
+        return (pass, false);
+    }
+
     public async Task<IReadOnlyList<UserBookingDto>> GetUserBookingsAsync(string userId, CancellationToken ct = default)
     {
         return await _db.Bookings

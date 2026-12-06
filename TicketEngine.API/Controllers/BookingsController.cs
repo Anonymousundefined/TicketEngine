@@ -16,10 +16,12 @@ public class BookingsController : ControllerBase
 {
     private readonly IHubContext<SeatHub> _hubContext;
     private readonly IBookingService _bookingService;
+    private readonly IPdfTicketGenerator _pdfTicketGenerator;
 
-    public BookingsController(IBookingService bookingService, IHubContext<SeatHub> hubContext)
+    public BookingsController(IBookingService bookingService, IHubContext<SeatHub> hubContext, IPdfTicketGenerator pdfTicketGenerator)
     {
         _bookingService = bookingService;
+        _pdfTicketGenerator = pdfTicketGenerator;
         _hubContext = hubContext;
     }
 
@@ -131,6 +133,34 @@ public class BookingsController : ControllerBase
             Content = result.JsonBody,
             ContentType = "application/json"
         };
+    }
+
+    [HttpGet("{bookingId:guid}/pdf")]
+    public async Task<IActionResult> DownloadBookingPdf(Guid bookingId, CancellationToken ct)
+    {
+        var userId = GetUserId();
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Unauthorized(new { error = "Invalid user token." });
+        }
+
+        var isAdmin = User.IsInRole("Admin") ||
+                      string.Equals(User.FindFirstValue("role"), "Admin", StringComparison.OrdinalIgnoreCase);
+
+        var (pass, forbidden) = await _bookingService.GetBookingPassAsync(bookingId, userId, isAdmin, ct);
+        if (forbidden)
+        {
+            return Forbid();
+        }
+
+        if (pass is null)
+        {
+            return NotFound(new { error = "Booking not found." });
+        }
+
+        var pdfBytes = _pdfTicketGenerator.GenerateTicketPdf(pass);
+        Response.Headers["Cache-Control"] = "no-store";
+        return File(pdfBytes, "application/pdf", $"TicketEngine-Pass-{bookingId:N}.pdf");
     }
 
     [HttpGet("my")]
