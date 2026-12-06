@@ -17,7 +17,9 @@ public sealed class SeatPresenceController : ControllerBase
     public sealed record SeatHeartbeatRequest(
         Guid EventId,
         Guid? SeatId,
+        IReadOnlyList<Guid>? SeatIds,
         Guid? PreviousSeatId,
+        IReadOnlyList<Guid>? PreviousSeatIds,
         string SessionId
     );
 
@@ -31,16 +33,44 @@ public sealed class SeatPresenceController : ControllerBase
         if (sessionKey.Length > 64)
             sessionKey = sessionKey[..64];
 
-        if (request.PreviousSeatId.HasValue &&
-            request.PreviousSeatId.Value != Guid.Empty &&
-            request.PreviousSeatId != request.SeatId)
+        var activeSeatIds = new HashSet<Guid>();
+        if (request.SeatIds is not null)
         {
-            _presence.ClearSessionSeat(request.EventId, request.PreviousSeatId.Value, sessionKey);
+            foreach (var id in request.SeatIds)
+            {
+                if (id != Guid.Empty)
+                    activeSeatIds.Add(id);
+            }
         }
-
         if (request.SeatId.HasValue && request.SeatId.Value != Guid.Empty)
         {
-            _presence.Touch(request.EventId, request.SeatId.Value, sessionKey);
+            activeSeatIds.Add(request.SeatId.Value);
+        }
+
+        var seatsToClear = new HashSet<Guid>();
+        if (request.PreviousSeatIds is not null)
+        {
+            foreach (var id in request.PreviousSeatIds)
+            {
+                if (id != Guid.Empty && !activeSeatIds.Contains(id))
+                    seatsToClear.Add(id);
+            }
+        }
+        if (request.PreviousSeatId.HasValue &&
+            request.PreviousSeatId.Value != Guid.Empty &&
+            !activeSeatIds.Contains(request.PreviousSeatId.Value))
+        {
+            seatsToClear.Add(request.PreviousSeatId.Value);
+        }
+
+        foreach (var seatId in seatsToClear)
+        {
+            _presence.ClearSessionSeat(request.EventId, seatId, sessionKey);
+        }
+
+        foreach (var seatId in activeSeatIds)
+        {
+            _presence.Touch(request.EventId, seatId, sessionKey);
         }
 
         return Ok(new { counts = _presence.GetCountsForEvent(request.EventId) });
