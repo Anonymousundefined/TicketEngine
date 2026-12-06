@@ -2,9 +2,12 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using TicketEngine.Application.DTOs;
 using TicketEngine.Application.Interfaces;
+using TicketEngine.Domain.Entities;
+using TicketEngine.Infrastructure.Persistence;
 
 namespace TicketEngine.Infrastructure.Services;
 
@@ -13,12 +16,21 @@ public class RazorpayPaymentService : IRazorpayPaymentService
     private readonly HttpClient _httpClient;
     private readonly IConfiguration _config;
     private readonly IBookingService _bookingService;
+    private readonly AppDbContext _db;
+    private readonly OutboxQueue _outboxQueue;
 
-    public RazorpayPaymentService(HttpClient httpClient, IConfiguration config, IBookingService bookingService)
+    public RazorpayPaymentService(
+        HttpClient httpClient,
+        IConfiguration config,
+        IBookingService bookingService,
+        AppDbContext db,
+        OutboxQueue outboxQueue)
     {
         _httpClient = httpClient;
         _config = config;
         _bookingService = bookingService;
+        _db = db;
+        _outboxQueue = outboxQueue;
     }
 
     public async Task<CreateRazorpayOrderResponse> CreateOrderAsync(
@@ -132,7 +144,8 @@ public class RazorpayPaymentService : IRazorpayPaymentService
             return new BookingResult(400, JsonSerializer.Serialize(new { error = "Missing Razorpay payment verification fields." }));
         }
 
-        var payload = $"{request.RazorpayOrderId.Trim()}|{request.RazorpayPaymentId.Trim()}";
+        var paymentId = request.RazorpayPaymentId.Trim();
+        var payload = $"{request.RazorpayOrderId.Trim()}|{paymentId}";
         using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(keySecret));
         var computedBytes = hmac.ComputeHash(Encoding.UTF8.GetBytes(payload));
         var computedHex = Convert.ToHexString(computedBytes).ToLowerInvariant();
@@ -148,16 +161,122 @@ public class RazorpayPaymentService : IRazorpayPaymentService
             return new BookingResult(401, JsonSerializer.Serialize(new { error = "Invalid Razorpay payment signature." }));
         }
 
-        return await _bookingService.ConfirmPaymentAsync(
+        var confirmResult = await _bookingService.ConfirmPaymentAsync(
             new ConfirmPaymentRequest(
                 EventId: request.EventId,
                 SeatIds: request.SeatIds,
                 PaymentMethod: "Razorpay",
-                PaymentReference: request.RazorpayPaymentId.Trim()
+                PaymentReference: paymentId
             ),
             userId,
             idempotencyKey,
             ct
         );
+
+        if (confirmResult.StatusCode == 409)
+        {
+            var refundQueued = await EnqueueRefundCompensationAsync(
+                paymentId,
+                "Seat hold expired or seat became unavailable before booking commit.",
+                ct);
+
+            var detail = "Seat hold expired or was taken before booking completed.";
+            if (refundQueued)
+            {
+                return new BookingResult(
+                    409,
+                    JsonSerializer.Serialize(new
+                    {
+                        error = $"{detail} Automatic refund has been queued for payment {paymentId}.",
+                        refundQueued = true,
+                        paymentId
+                    })
+                );
+            }
+        }
+
+        return confirmResult;
+    }
+
+    public async Task RefundPaymentAsync(RazorpayRefundOutboxPayload payload, CancellationToken ct = default)
+    {
+        var keyId = (_config["Razorpay:KeyId"] ?? string.Empty).Trim();
+        var keySecret = (_config["Razorpay:KeySecret"] ?? string.Empty).Trim();
+
+        if (string.IsNullOrWhiteSpace(keyId) || string.IsNullOrWhiteSpace(keySecret))
+        {
+            throw new InvalidOperationException("Razorpay credentials are not configured for refund.");
+        }
+
+        if (string.IsNullOrWhiteSpace(payload.PaymentId))
+        {
+            throw new InvalidOperationException("Razorpay PaymentId is required for refund.");
+        }
+
+        var refundBody = payload.AmountInPaise.HasValue
+            ? JsonSerializer.Serialize(new { amount = payload.AmountInPaise.Value, notes = new { reason = payload.Reason } })
+            : JsonSerializer.Serialize(new { notes = new { reason = payload.Reason } });
+
+        using var httpReq = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"https://api.razorpay.com/v1/payments/{Uri.EscapeDataString(payload.PaymentId.Trim())}/refund");
+
+        var basicToken = Convert.ToBase64String(Encoding.ASCII.GetBytes($"{keyId}:{keySecret}"));
+        httpReq.Headers.Authorization = new AuthenticationHeaderValue("Basic", basicToken);
+        httpReq.Content = new StringContent(refundBody, Encoding.UTF8, "application/json");
+
+        using var response = await _httpClient.SendAsync(httpReq, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(ct);
+            throw new InvalidOperationException($"Razorpay refund failed for {payload.PaymentId} ({(int)response.StatusCode}): {body}");
+        }
+    }
+
+    private async Task<bool> EnqueueRefundCompensationAsync(string paymentId, string reason, CancellationToken ct)
+    {
+        var refundKey = $"refund:{paymentId}";
+        if (refundKey.Length > 128)
+            refundKey = refundKey[..128];
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        try
+        {
+            var alreadyQueued = await _db.IdempotencyRecords
+                .AsNoTracking()
+                .AnyAsync(i => i.Key == refundKey, ct);
+
+            if (alreadyQueued)
+            {
+                await tx.RollbackAsync(ct);
+                return true;
+            }
+
+            var outboxMsg = new OutboxMessage
+            {
+                EventType = "RefundPayment",
+                PayloadJson = JsonSerializer.Serialize(new RazorpayRefundOutboxPayload(paymentId, null, reason)),
+                Status = "Pending"
+            };
+
+            _db.OutboxMessages.Add(outboxMsg);
+            _db.IdempotencyRecords.Add(new IdempotencyRecord
+            {
+                Key = refundKey,
+                StatusCode = 202,
+                ResponseBody = JsonSerializer.Serialize(new { queued = true, outboxMessageId = outboxMsg.Id })
+            });
+
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+
+            _outboxQueue.TryEnqueue(outboxMsg.Id);
+            return true;
+        }
+        catch (DbUpdateException)
+        {
+            await tx.RollbackAsync(ct);
+            return await _db.IdempotencyRecords.AsNoTracking().AnyAsync(i => i.Key == refundKey, ct);
+        }
     }
 }

@@ -13,6 +13,7 @@ public class AppDbContext : DbContext
     public DbSet<Seat> Seats => Set<Seat>();
     public DbSet<Booking> Bookings => Set<Booking>();
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -75,6 +76,15 @@ public class AppDbContext : DbContext
         {
             entity.HasKey(i => i.Key);
             entity.Property(i => i.Key).HasMaxLength(128);
+        });
+
+        modelBuilder.Entity<OutboxMessage>(entity =>
+        {
+            entity.HasKey(o => o.Id);
+            entity.Property(o => o.EventType).HasMaxLength(100).IsRequired();
+            entity.Property(o => o.Status).HasMaxLength(32).IsRequired();
+            entity.Property(o => o.LastError).HasMaxLength(1000);
+            entity.HasIndex(o => new { o.Status, o.NextRetryAtUtc, o.CreatedAtUtc });
         });
     }
 }

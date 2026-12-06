@@ -21,10 +21,12 @@ public class BookingService : IBookingService
     };
 
     private readonly AppDbContext _db;
+    private readonly OutboxQueue _outboxQueue;
 
-    public BookingService(AppDbContext db)
+    public BookingService(AppDbContext db, OutboxQueue outboxQueue)
     {
         _db = db;
+        _outboxQueue = outboxQueue;
     }
 
     public async Task<EventResponse> CreateEventAsync(CreateEventRequest request, CancellationToken ct = default)
@@ -319,12 +321,25 @@ public class BookingService : IBookingService
                 });
             }
 
+            var ev = await _db.Events
+                .AsNoTracking()
+                .FirstOrDefaultAsync(e => e.Id == request.EventId, ct);
+
+            var buyer = Guid.TryParse(userId, out var parsedUserId)
+                ? await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == parsedUserId, ct)
+                : null;
+
+            var formattedSeats = FormatSeatLabels(seatsToBook);
+            var seatLabelsList = seatsToBook
+                .Select(s => $"{s.RowLabel}{s.SeatNumber}")
+                .ToList();
+
             var totalAmountPaid = seatsToBook.Sum(s => s.Price);
             var responseDto = new BookingResponse(
                 BookingId: bookings[0].Id,
                 EventId: request.EventId,
                 SeatIds: seatsToBook.Select(s => s.Id).ToList(),
-                SeatLabel: FormatSeatLabels(seatsToBook),
+                SeatLabel: formattedSeats,
                 UserId: userId,
                 AmountPaid: totalAmountPaid,
                 BookedAtUtc: bookedAtUtc,
@@ -342,8 +357,39 @@ public class BookingService : IBookingService
                 ResponseBody = jsonBody
             });
 
+            OutboxMessage? outboxMessage = null;
+            if (buyer is not null && !string.IsNullOrWhiteSpace(buyer.Email))
+            {
+                var emailModel = new BookingTicketEmailModel(
+                    ToEmail: buyer.Email,
+                    CustomerName: buyer.FullName,
+                    EventTitle: ev?.Title ?? "Event Pass",
+                    Venue: ev?.Venue ?? "Venue TBA",
+                    StartsAtUtc: ev?.StartsAtUtc ?? bookedAtUtc,
+                    SeatLabels: seatLabelsList,
+                    TotalAmountPaid: totalAmountPaid,
+                    PaymentReference: paymentRef,
+                    BookingIds: bookings.Select(b => b.Id).ToList(),
+                    BookedAtUtc: bookedAtUtc
+                );
+
+                outboxMessage = new OutboxMessage
+                {
+                    EventType = "BookingConfirmed",
+                    PayloadJson = JsonSerializer.Serialize(emailModel),
+                    Status = "Pending"
+                };
+
+                _db.OutboxMessages.Add(outboxMessage);
+            }
+
             await _db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+
+            if (outboxMessage is not null)
+            {
+                _outboxQueue.TryEnqueue(outboxMessage.Id);
+            }
 
             return new BookingResult(201, jsonBody);
         }
