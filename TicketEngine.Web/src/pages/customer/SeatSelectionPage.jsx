@@ -36,14 +36,14 @@ export function SeatSelectionPage() {
   const navigate = useNavigate();
 
   const { eventInfo, seats, loading, error: loadError, refetch } = useEventSeatMap(eventId);
-  const [selectedSeat, setSelectedSeat] = useState(null);
+  const [selectedSeats, setSelectedSeats] = useState([]);
   const [processing, setProcessing] = useState(false);
   const [actionError, setActionError] = useState('');
   const [lastBookingAttempt, setLastBookingAttempt] = useState(null);
   const [bookingBanner, setBookingBanner] = useState(null);
 
   const [presenceCounts, setPresenceCounts] = useState({});
-  const prevSeatIdRef = useRef(null);
+  const prevSeatIdsRef = useRef([]);
   const sessionId = useMemo(() => {
     let id = sessionStorage.getItem("te_seat_session_id");
     if (!id) {
@@ -53,24 +53,56 @@ export function SeatSelectionPage() {
     return id;
   }, []);
 
+  const selectedSeatIds = useMemo(
+    () => selectedSeats.map((s) => s.id),
+    [selectedSeats]
+  );
+
+  const totalSelectedPrice = useMemo(
+    () => selectedSeats.reduce((sum, s) => sum + Number(s.price || 0), 0),
+    [selectedSeats]
+  );
+
+  const selectedLabelsText = useMemo(
+    () => selectedSeats.map((s) => `${s.rowLabel}${s.seatNumber}`).join(', '),
+    [selectedSeats]
+  );
+
   useEffect(() => {
     if (!eventId) return;
     let active = true;
-    const currentSeatId = selectedSeat?.id || null;
-    const previousSeatId =
-      prevSeatIdRef.current && prevSeatIdRef.current !== currentSeatId
-        ? prevSeatIdRef.current
-        : null;
-    prevSeatIdRef.current = currentSeatId;
+    const currentIds = selectedSeatIds;
+    const previousIds = prevSeatIdsRef.current;
+    const removedIds = previousIds.filter((id) => !currentIds.includes(id));
+    prevSeatIdsRef.current = currentIds;
 
-    const sendHeartbeatAndPoll = async (prevIdToClear = null) => {
+    const sendHeartbeatAndPoll = async (idsToClear = []) => {
       try {
+        if (idsToClear.length > 0) {
+          await Promise.all(
+            idsToClear.map((removedId) =>
+              httpRequest("/api/seat-presence/heartbeat", {
+                method: "POST",
+                body: {
+                  eventId,
+                  seatId: null,
+                  previousSeatId: removedId,
+                  sessionId,
+                },
+                skipAuthRedirect: true,
+              })
+            )
+          );
+        }
+
+        const primarySeatId = currentIds[0] || null;
         const res = await httpRequest("/api/seat-presence/heartbeat", {
           method: "POST",
           body: {
             eventId,
-            seatId: currentSeatId,
-            previousSeatId: prevIdToClear,
+            seatId: primarySeatId,
+            seatIds: currentIds,
+            previousSeatId: null,
             sessionId,
           },
           skipAuthRedirect: true,
@@ -83,50 +115,52 @@ export function SeatSelectionPage() {
       }
     };
 
-    sendHeartbeatAndPoll(previousSeatId);
-    const interval = window.setInterval(() => sendHeartbeatAndPoll(null), 2000);
+    sendHeartbeatAndPoll(removedIds);
+    const interval = window.setInterval(() => sendHeartbeatAndPoll([]), 2000);
 
     return () => {
       active = false;
       window.clearInterval(interval);
     };
-  }, [eventId, selectedSeat?.id, sessionId]);
+  }, [eventId, selectedSeatIds, sessionId]);
 
   useEffect(() => {
     if (!eventId || !sessionId) return;
     const baseUrl = import.meta.env.VITE_API_BASE_URL || 'https://ticketengine.onrender.com';
 
     const clearCurrentSeat = (useKeepalive = false) => {
-      const activeSeatId = prevSeatIdRef.current;
-      if (!activeSeatId) return;
-      prevSeatIdRef.current = null;
+      const activeSeatIds = prevSeatIdsRef.current;
+      if (!activeSeatIds || activeSeatIds.length === 0) return;
+      prevSeatIdsRef.current = [];
 
-      const payload = JSON.stringify({
-        eventId,
-        seatId: null,
-        previousSeatId: activeSeatId,
-        sessionId,
+      activeSeatIds.forEach((activeSeatId) => {
+        const payload = JSON.stringify({
+          eventId,
+          seatId: null,
+          previousSeatId: activeSeatId,
+          sessionId,
+        });
+
+        if (useKeepalive && typeof fetch === 'function') {
+          fetch(`${baseUrl}/api/seat-presence/heartbeat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+            keepalive: true,
+          }).catch(() => {});
+        } else {
+          httpRequest('/api/seat-presence/heartbeat', {
+            method: 'POST',
+            body: {
+              eventId,
+              seatId: null,
+              previousSeatId: activeSeatId,
+              sessionId,
+            },
+            skipAuthRedirect: true,
+          }).catch(() => {});
+        }
       });
-
-      if (useKeepalive && typeof fetch === 'function') {
-        fetch(`${baseUrl}/api/seat-presence/heartbeat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: payload,
-          keepalive: true,
-        }).catch(() => {});
-      } else {
-        httpRequest('/api/seat-presence/heartbeat', {
-          method: 'POST',
-          body: {
-            eventId,
-            seatId: null,
-            previousSeatId: activeSeatId,
-            sessionId,
-          },
-          skipAuthRedirect: true,
-        }).catch(() => {});
-      }
     };
 
     const onPageHide = () => clearCurrentSeat(true);
@@ -150,7 +184,7 @@ export function SeatSelectionPage() {
     connection.on('SeatsBooked', ({ seatIds }) => {
       if (!Array.isArray(seatIds) || seatIds.length === 0) return;
       const bookedSet = new Set(seatIds.map(String));
-      setSelectedSeat((prev) => (prev && bookedSet.has(String(prev.id)) ? null : prev));
+      setSelectedSeats((prev) => prev.filter((s) => !bookedSet.has(String(s.id))));
       refetch();
     });
 
@@ -186,7 +220,7 @@ export function SeatSelectionPage() {
         paymentReference: data.paymentReference || payload.razorpayPaymentId,
         isReplay: res.idempotentReplay,
       });
-      setSelectedSeat(null);
+      setSelectedSeats([]);
       await refetch();
     } catch (err) {
       setActionError(err.message);
@@ -197,7 +231,7 @@ export function SeatSelectionPage() {
   };
 
   const handlePayWithRazorpay = async () => {
-    if (!selectedSeat) return;
+    if (selectedSeats.length === 0) return;
     if (!user) {
       navigate('/login');
       return;
@@ -212,10 +246,13 @@ export function SeatSelectionPage() {
         throw new Error('Failed to load Razorpay Checkout SDK. Check your internet connection.');
       }
 
-      // 1. Lock seat for 5 minutes and create Razorpay Order on backend
+      const seatIdsSnapshot = [...selectedSeatIds];
+      const seatLabelSnapshot = selectedLabelsText;
+
+      // 1. Lock seats for 5 minutes and create Razorpay Order on backend
       const orderRes = await bookingService.createRazorpayOrder({
         eventId,
-        seatId: selectedSeat.id,
+        seatIds: seatIdsSnapshot,
       });
       const order = orderRes.data;
       const idempotencyKey = crypto.randomUUID();
@@ -227,7 +264,7 @@ export function SeatSelectionPage() {
         amount: order.amountInPaise,
         currency: order.currency || 'INR',
         name: 'TicketEngine',
-        description: `${eventInfo?.name || 'Event'} · Seat ${order.seatLabel}`,
+        description: `${eventInfo?.name || 'Event'} · Seats ${order.seatLabel || seatLabelSnapshot}`,
         order_id: order.orderId,
         prefill: {
           name: user.fullName || '',
@@ -240,8 +277,8 @@ export function SeatSelectionPage() {
         handler: async (response) => {
           await verifyAndFinalize({
             eventId,
-            seatId: selectedSeat.id,
-            seatLabel: order.seatLabel,
+            seatIds: order.seatIds || seatIdsSnapshot,
+            seatLabel: order.seatLabel || seatLabelSnapshot,
             amountInRupees: order.amountInPaise / 100,
             razorpayOrderId: response.razorpay_order_id,
             razorpayPaymentId: response.razorpay_payment_id,
@@ -252,7 +289,7 @@ export function SeatSelectionPage() {
         modal: {
           ondismiss: async () => {
             try {
-              await bookingService.releaseHold({ eventId, seatId: selectedSeat.id });
+              await bookingService.releaseHold({ eventId, seatIds: seatIdsSnapshot });
             } catch {
               // Ignore release errors
             } finally {
@@ -267,7 +304,7 @@ export function SeatSelectionPage() {
       rzp.on('payment.failed', async (failure) => {
         setActionError(failure?.error?.description || 'Payment failed or was declined.');
         try {
-          await bookingService.releaseHold({ eventId, seatId: selectedSeat.id });
+          await bookingService.releaseHold({ eventId, seatIds: seatIdsSnapshot });
         } catch {
           // Ignore release errors
         } finally {
@@ -284,10 +321,10 @@ export function SeatSelectionPage() {
         /conflict|already booked|not available|taken|held by another|sold out/i.test(rawMsg);
 
       if (isConflict) {
-        const seatDesc = payload?.seatLabel ? `Seat ${payload.seatLabel}` : 'This seat';
-        setSelectedSeat(null);
+        const seatDesc = selectedLabelsText ? `Seats ${selectedLabelsText}` : 'Selected seats';
+        setSelectedSeats([]);
         setActionError(
-          `${seatDesc} was just claimed by another user during payment verification. Select another available seat on the map, or check My Tickets (/my-bookings) and your payment/refund status if an amount was debited.`
+          `${seatDesc} could not be confirmed due to a seat conflict. Select available seats on the map, or check My Tickets (/my-bookings) and your payment/refund status if an amount was debited.`
         );
       } else {
         setActionError(rawMsg);
@@ -412,7 +449,7 @@ export function SeatSelectionPage() {
             <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-2.5">
               {seats.map((seat) => {
                 const isUnavailable = seat.status !== 'Available';
-                const isSelected = selectedSeat?.id === seat.id;
+                const isSelected = selectedSeats.some((s) => s.id === seat.id);
 
                 const viewerCount = presenceCounts[seat.id] || 0;
                 const showCounter = !isUnavailable && viewerCount >= 2;
@@ -422,7 +459,13 @@ export function SeatSelectionPage() {
                     key={seat.id}
                     type="button"
                     disabled={isUnavailable}
-                    onClick={() => setSelectedSeat(isSelected ? null : seat)}
+                    onClick={() =>
+    setSelectedSeats((prev) =>
+      prev.some((s) => s.id === seat.id)
+        ? prev.filter((s) => s.id !== seat.id)
+        : [...prev, seat]
+    )
+  }
                     title={showCounter ? `${viewerCount} people viewing this seat` : undefined}
                     className={`relative min-h-[44px] py-2.5 rounded-xl text-xs font-semibold border transition-all ${
                       isUnavailable
@@ -465,22 +508,22 @@ export function SeatSelectionPage() {
             <div>
               <h2 className="text-lg font-bold text-white">Your Selection</h2>
               <p className="text-xs text-slate-400 mt-1">
-                {selectedSeat
-                  ? 'Seat locks for 5 minutes while you pay securely via Razorpay.'
-                  : 'Tap an available seat on the map to continue.'}
+                {selectedSeats.length > 0
+                  ? `${selectedSeats.length} seat${selectedSeats.length > 1 ? 's' : ''} lock for 5 minutes while you pay securely via Razorpay.`
+                  : 'Tap one or more available seats on the map to continue.'}
               </p>
 
               <div className="mt-6 bg-slate-950/80 border border-slate-800/80 rounded-xl p-4 space-y-3 text-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Seat</span>
-                  <span className="font-bold text-white text-base">
-                    {selectedSeat ? `${selectedSeat.rowLabel}${selectedSeat.seatNumber}` : '—'}
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-slate-400">Seats ({selectedSeats.length})</span>
+                  <span className="font-bold text-white text-sm text-right">
+                    {selectedSeats.length > 0 ? selectedLabelsText : '—'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400">Total Payable</span>
                   <span className="font-semibold text-emerald-400">
-                    {selectedSeat ? `₹${Number(selectedSeat.price).toFixed(2)}` : '—'}
+                    {selectedSeats.length > 0 ? `₹${totalSelectedPrice.toFixed(2)}` : '—'}
                   </span>
                 </div>
               </div>
@@ -488,7 +531,7 @@ export function SeatSelectionPage() {
 
             <button
               type="button"
-              disabled={!selectedSeat || processing}
+              disabled={selectedSeats.length === 0 || processing}
               onClick={handlePayWithRazorpay}
               className="mt-6 w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold py-3.5 rounded-xl shadow-lg shadow-indigo-600/20 transition cursor-pointer text-sm"
             >
@@ -496,9 +539,9 @@ export function SeatSelectionPage() {
                 ? 'Opening Razorpay...'
                 : !user
                 ? 'Sign In to Pay & Reserve'
-                : selectedSeat
-                ? `Pay ₹${Number(selectedSeat.price).toFixed(2)} via Razorpay`
-                : 'Select a Seat'}
+                : selectedSeats.length > 0
+                ? `Pay ₹${totalSelectedPrice.toFixed(2)} (${selectedSeats.length} seat${selectedSeats.length > 1 ? 's' : ''})`
+                : 'Select Seats'}
             </button>
 
             <div className="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
@@ -510,15 +553,14 @@ export function SeatSelectionPage() {
       </div>
 
       {/* Sticky Bottom Action Bar on Mobile & Tablet */}
-      {selectedSeat && (
+      {selectedSeats.length > 0 && (
         <div className="lg:hidden fixed bottom-0 inset-x-0 bg-slate-950/95 backdrop-blur-xl border-t border-slate-800 px-4 py-3.5 z-40">
           <div className="max-w-5xl mx-auto flex items-center justify-between gap-4">
             <div>
               <span className="block text-[11px] uppercase tracking-wider text-slate-400">
-                Seat {selectedSeat.rowLabel}
-                {selectedSeat.seatNumber}
+                {selectedSeats.length} Seat{selectedSeats.length > 1 ? 's' : ''}: {selectedLabelsText}
               </span>
-              <span className="font-bold text-lg text-white">₹{Number(selectedSeat.price).toFixed(2)}</span>
+              <span className="font-bold text-lg text-white">₹{totalSelectedPrice.toFixed(2)}</span>
             </div>
             <button
               type="button"

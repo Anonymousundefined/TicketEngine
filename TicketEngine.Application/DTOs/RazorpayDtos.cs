@@ -1,6 +1,6 @@
 namespace TicketEngine.Application.DTOs;
 
-public record CreateRazorpayOrderRequest(Guid EventId, Guid SeatId);
+public record CreateRazorpayOrderRequest(Guid EventId, IReadOnlyList<Guid> SeatIds);
 
 public record CreateRazorpayOrderResponse(
     string OrderId,
@@ -8,14 +8,14 @@ public record CreateRazorpayOrderResponse(
     int AmountInPaise,
     string Currency,
     Guid EventId,
-    Guid SeatId,
+    IReadOnlyList<Guid> SeatIds,
     string SeatLabel,
     DateTime HoldExpiresAtUtc
 );
 
 public record VerifyRazorpayPaymentRequest(
     Guid EventId,
-    Guid SeatId,
+    IReadOnlyList<Guid> SeatIds,
     string RazorpayOrderId,
     string RazorpayPaymentId,
     string RazorpaySignature

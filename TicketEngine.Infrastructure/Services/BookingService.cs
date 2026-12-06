@@ -16,7 +16,8 @@ public class BookingService : IBookingService
     {
         "UPI",
         "Card",
-        "NetBanking", "Razorpay"
+        "NetBanking",
+        "Razorpay"
     };
 
     private readonly AppDbContext _db;
@@ -103,47 +104,66 @@ public class BookingService : IBookingService
 
     public async Task<BookingResult> HoldSeatAsync(HoldSeatRequest request, string userId, CancellationToken ct = default)
     {
+        var orderedSeatIds = NormalizeSeatIds(request.SeatIds);
+        if (orderedSeatIds.Count == 0)
+        {
+            return new BookingResult(400, JsonSerializer.Serialize(new { error = "At least one seat ID is required." }));
+        }
+
         await using var transaction = await _db.Database.BeginTransactionAsync(ct);
 
         try
         {
-            var seat = await LockSeatRowAsync(request.EventId, request.SeatId, ct);
-            if (seat is null)
-            {
-                return new BookingResult(404, JsonSerializer.Serialize(new { error = "Seat not found for this event." }));
-            }
-
-            if (seat.Status == SeatStatus.Booked)
-            {
-                return new BookingResult(409, JsonSerializer.Serialize(new { error = "Seat is already booked." }));
-            }
-
             var now = DateTime.UtcNow;
-            var isHeldBySomeoneElse =
-                seat.Status == SeatStatus.Held &&
-                seat.HoldExpiresAtUtc.HasValue &&
-                seat.HoldExpiresAtUtc > now &&
-                !string.Equals(seat.HeldByUserId, userId, StringComparison.Ordinal);
+            var expiresAt = now.Add(SeatHoldDuration);
+            var lockedSeats = new List<Seat>(orderedSeatIds.Count);
 
-            if (isHeldBySomeoneElse)
+            foreach (var seatId in orderedSeatIds)
             {
-                return new BookingResult(409, JsonSerializer.Serialize(new { error = "Seat is currently held by another user." }));
+                var seat = await LockSeatRowAsync(request.EventId, seatId, ct);
+                if (seat is null)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return new BookingResult(404, JsonSerializer.Serialize(new { error = "One or more selected seats were not found for this event." }));
+                }
+
+                if (seat.Status == SeatStatus.Booked)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return new BookingResult(409, JsonSerializer.Serialize(new { error = $"Seat {seat.RowLabel}{seat.SeatNumber} is already booked." }));
+                }
+
+                var isHeldBySomeoneElse =
+                    seat.Status == SeatStatus.Held &&
+                    seat.HoldExpiresAtUtc.HasValue &&
+                    seat.HoldExpiresAtUtc > now &&
+                    !string.Equals(seat.HeldByUserId, userId, StringComparison.Ordinal);
+
+                if (isHeldBySomeoneElse)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return new BookingResult(409, JsonSerializer.Serialize(new { error = $"Seat {seat.RowLabel}{seat.SeatNumber} is currently held by another user." }));
+                }
+
+                lockedSeats.Add(seat);
             }
 
-            seat.Status = SeatStatus.Held;
-            seat.HeldByUserId = userId;
-            seat.HoldExpiresAtUtc = now.Add(SeatHoldDuration);
+            foreach (var seat in lockedSeats)
+            {
+                seat.Status = SeatStatus.Held;
+                seat.HeldByUserId = userId;
+                seat.HoldExpiresAtUtc = expiresAt;
+            }
 
             await _db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
 
             var payload = new HoldSeatResponse(
-                seat.EventId,
-                seat.Id,
-                seat.RowLabel,
-                seat.SeatNumber,
-                seat.Price,
-                seat.HoldExpiresAtUtc.Value
+                EventId: request.EventId,
+                SeatIds: lockedSeats.Select(s => s.Id).ToList(),
+                SeatLabel: FormatSeatLabels(lockedSeats),
+                TotalAmount: lockedSeats.Sum(s => s.Price),
+                HoldExpiresAtUtc: expiresAt
             );
 
             return new BookingResult(200, JsonSerializer.Serialize(payload));
@@ -157,21 +177,33 @@ public class BookingService : IBookingService
 
     public async Task<BookingResult> ReleaseSeatHoldAsync(ReleaseSeatHoldRequest request, string userId, CancellationToken ct = default)
     {
+        var orderedSeatIds = NormalizeSeatIds(request.SeatIds);
+        if (orderedSeatIds.Count == 0)
+        {
+            return new BookingResult(200, JsonSerializer.Serialize(new { released = true }));
+        }
+
         await using var transaction = await _db.Database.BeginTransactionAsync(ct);
 
         try
         {
-            var seat = await LockSeatRowAsync(request.EventId, request.SeatId, ct);
-            if (seat is null)
+            var anyReleased = false;
+            foreach (var seatId in orderedSeatIds)
             {
-                return new BookingResult(404, JsonSerializer.Serialize(new { error = "Seat not found for this event." }));
+                var seat = await LockSeatRowAsync(request.EventId, seatId, ct);
+                if (seat is not null &&
+                    seat.Status == SeatStatus.Held &&
+                    string.Equals(seat.HeldByUserId, userId, StringComparison.Ordinal))
+                {
+                    seat.Status = SeatStatus.Available;
+                    seat.HeldByUserId = null;
+                    seat.HoldExpiresAtUtc = null;
+                    anyReleased = true;
+                }
             }
 
-            if (seat.Status == SeatStatus.Held && string.Equals(seat.HeldByUserId, userId, StringComparison.Ordinal))
+            if (anyReleased)
             {
-                seat.Status = SeatStatus.Available;
-                seat.HeldByUserId = null;
-                seat.HoldExpiresAtUtc = null;
                 await _db.SaveChangesAsync(ct);
             }
 
@@ -200,6 +232,12 @@ public class BookingService : IBookingService
             return new BookingResult(existingRecord.StatusCode, existingRecord.ResponseBody, IsDuplicate: true);
         }
 
+        var orderedSeatIds = NormalizeSeatIds(request.SeatIds);
+        if (orderedSeatIds.Count == 0)
+        {
+            return new BookingResult(400, JsonSerializer.Serialize(new { error = "At least one seat ID is required." }));
+        }
+
         var normalizedMethod = string.IsNullOrWhiteSpace(request.PaymentMethod)
             ? "UPI"
             : request.PaymentMethod.Trim();
@@ -213,72 +251,90 @@ public class BookingService : IBookingService
 
         try
         {
-            var seat = await LockSeatRowAsync(request.EventId, request.SeatId, ct);
-            if (seat is null)
-            {
-                return new BookingResult(404, JsonSerializer.Serialize(new { error = "Seat not found for this event." }));
-            }
-
-            if (seat.Status == SeatStatus.Booked)
-            {
-                return new BookingResult(409, JsonSerializer.Serialize(new { error = "Seat is already booked." }));
-            }
-
             var now = DateTime.UtcNow;
-            var holdActive =
-                seat.Status == SeatStatus.Held &&
-                seat.HoldExpiresAtUtc.HasValue &&
-                seat.HoldExpiresAtUtc > now;
+            var seatsToBook = new List<Seat>(orderedSeatIds.Count);
 
-            if (!holdActive)
+            foreach (var seatId in orderedSeatIds)
             {
-                seat.Status = SeatStatus.Available;
-                seat.HeldByUserId = null;
-                seat.HoldExpiresAtUtc = null;
-                await _db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
+                var seat = await LockSeatRowAsync(request.EventId, seatId, ct);
+                if (seat is null)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return new BookingResult(404, JsonSerializer.Serialize(new { error = "One or more seats were not found for this event." }));
+                }
 
-                return new BookingResult(409, JsonSerializer.Serialize(new { error = "Seat hold expired. Please select the seat again." }));
-            }
+                if (seat.Status == SeatStatus.Booked)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return new BookingResult(409, JsonSerializer.Serialize(new { error = $"Seat {seat.RowLabel}{seat.SeatNumber} is already booked." }));
+                }
 
-            if (!string.Equals(seat.HeldByUserId, userId, StringComparison.Ordinal))
-            {
-                return new BookingResult(409, JsonSerializer.Serialize(new { error = "This seat is held by another session." }));
+                var holdActive =
+                    seat.Status == SeatStatus.Held &&
+                    seat.HoldExpiresAtUtc.HasValue &&
+                    seat.HoldExpiresAtUtc > now;
+
+                if (!holdActive)
+                {
+                    seat.Status = SeatStatus.Available;
+                    seat.HeldByUserId = null;
+                    seat.HoldExpiresAtUtc = null;
+                    await _db.SaveChangesAsync(ct);
+                    await transaction.CommitAsync(ct);
+
+                    return new BookingResult(409, JsonSerializer.Serialize(new { error = $"Seat {seat.RowLabel}{seat.SeatNumber} hold expired. Please select your seats again." }));
+                }
+
+                if (!string.Equals(seat.HeldByUserId, userId, StringComparison.Ordinal))
+                {
+                    await transaction.RollbackAsync(ct);
+                    return new BookingResult(409, JsonSerializer.Serialize(new { error = $"Seat {seat.RowLabel}{seat.SeatNumber} is held by another session." }));
+                }
+
+                seatsToBook.Add(seat);
             }
 
             var paymentRef = string.IsNullOrWhiteSpace(request.PaymentReference)
                 ? $"PAY-{RandomNumberGenerator.GetInt32(100000, 999999)}"
                 : request.PaymentReference.Trim();
 
-            seat.Status = SeatStatus.Booked;
-            seat.HeldByUserId = null;
-            seat.HoldExpiresAtUtc = null;
+            var bookedAtUtc = DateTime.UtcNow;
+            var bookings = new List<Booking>(seatsToBook.Count);
 
-            var booking = new Booking
+            foreach (var seat in seatsToBook)
             {
-                Id = Guid.NewGuid(),
-                EventId = request.EventId,
-                SeatId = seat.Id,
-                UserId = userId,
-                AmountPaid = seat.Price,
-                IdempotencyKey = idempotencyKey,
-                BookedAtUtc = DateTime.UtcNow
-            };
+                seat.Status = SeatStatus.Booked;
+                seat.HeldByUserId = null;
+                seat.HoldExpiresAtUtc = null;
 
+                bookings.Add(new Booking
+                {
+                    Id = Guid.NewGuid(),
+                    EventId = request.EventId,
+                    SeatId = seat.Id,
+                    UserId = userId,
+                    AmountPaid = seat.Price,
+                    IdempotencyKey = $"{idempotencyKey}:{seat.Id}",
+                    BookedAtUtc = bookedAtUtc
+                });
+            }
+
+            var totalAmountPaid = seatsToBook.Sum(s => s.Price);
             var responseDto = new BookingResponse(
-                booking.Id,
-                booking.EventId,
-                booking.SeatId,
-                booking.UserId,
-                booking.AmountPaid,
-                booking.BookedAtUtc,
-                normalizedMethod,
-                paymentRef
+                BookingId: bookings[0].Id,
+                EventId: request.EventId,
+                SeatIds: seatsToBook.Select(s => s.Id).ToList(),
+                SeatLabel: FormatSeatLabels(seatsToBook),
+                UserId: userId,
+                AmountPaid: totalAmountPaid,
+                BookedAtUtc: bookedAtUtc,
+                PaymentMethod: normalizedMethod,
+                PaymentReference: paymentRef
             );
 
             var jsonBody = JsonSerializer.Serialize(responseDto);
 
-            _db.Bookings.Add(booking);
+            _db.Bookings.AddRange(bookings);
             _db.IdempotencyRecords.Add(new IdempotencyRecord
             {
                 Key = idempotencyKey,
@@ -319,56 +375,77 @@ public class BookingService : IBookingService
             return new BookingResult(existingRecord.StatusCode, existingRecord.ResponseBody, IsDuplicate: true);
         }
 
+        var orderedSeatIds = NormalizeSeatIds(request.SeatIds);
+        if (orderedSeatIds.Count == 0)
+        {
+            return new BookingResult(400, JsonSerializer.Serialize(new { error = "At least one seat ID is required." }));
+        }
+
         await using var transaction = await _db.Database.BeginTransactionAsync(ct);
 
         try
         {
-            var seat = await LockSeatRowAsync(request.EventId, request.SeatId, ct);
-
-            if (seat is null)
-            {
-                return new BookingResult(404, JsonSerializer.Serialize(new { error = "Seat not found for this event." }));
-            }
-
             var now = DateTime.UtcNow;
-            var isActivelyHeldByOther =
-                seat.Status == SeatStatus.Held &&
-                seat.HoldExpiresAtUtc.HasValue &&
-                seat.HoldExpiresAtUtc > now &&
-                !string.Equals(seat.HeldByUserId, userId, StringComparison.Ordinal);
+            var seatsToBook = new List<Seat>(orderedSeatIds.Count);
 
-            if (seat.Status == SeatStatus.Booked || isActivelyHeldByOther)
+            foreach (var seatId in orderedSeatIds)
             {
-                return new BookingResult(409, JsonSerializer.Serialize(new { error = "Seat is already booked or held." }));
+                var seat = await LockSeatRowAsync(request.EventId, seatId, ct);
+                if (seat is null)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return new BookingResult(404, JsonSerializer.Serialize(new { error = "One or more seats were not found for this event." }));
+                }
+
+                var isActivelyHeldByOther =
+                    seat.Status == SeatStatus.Held &&
+                    seat.HoldExpiresAtUtc.HasValue &&
+                    seat.HoldExpiresAtUtc > now &&
+                    !string.Equals(seat.HeldByUserId, userId, StringComparison.Ordinal);
+
+                if (seat.Status == SeatStatus.Booked || isActivelyHeldByOther)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return new BookingResult(409, JsonSerializer.Serialize(new { error = $"Seat {seat.RowLabel}{seat.SeatNumber} is already booked or held." }));
+                }
+
+                seatsToBook.Add(seat);
             }
 
-            seat.Status = SeatStatus.Booked;
-            seat.HeldByUserId = null;
-            seat.HoldExpiresAtUtc = null;
+            var bookedAtUtc = DateTime.UtcNow;
+            var bookings = new List<Booking>(seatsToBook.Count);
 
-            var booking = new Booking
+            foreach (var seat in seatsToBook)
             {
-                Id = Guid.NewGuid(),
-                EventId = request.EventId,
-                SeatId = seat.Id,
-                UserId = userId,
-                AmountPaid = seat.Price,
-                IdempotencyKey = idempotencyKey,
-                BookedAtUtc = DateTime.UtcNow
-            };
+                seat.Status = SeatStatus.Booked;
+                seat.HeldByUserId = null;
+                seat.HoldExpiresAtUtc = null;
+
+                bookings.Add(new Booking
+                {
+                    Id = Guid.NewGuid(),
+                    EventId = request.EventId,
+                    SeatId = seat.Id,
+                    UserId = userId,
+                    AmountPaid = seat.Price,
+                    IdempotencyKey = $"{idempotencyKey}:{seat.Id}",
+                    BookedAtUtc = bookedAtUtc
+                });
+            }
 
             var responseDto = new BookingResponse(
-                booking.Id,
-                booking.EventId,
-                booking.SeatId,
-                booking.UserId,
-                booking.AmountPaid,
-                booking.BookedAtUtc
+                BookingId: bookings[0].Id,
+                EventId: request.EventId,
+                SeatIds: seatsToBook.Select(s => s.Id).ToList(),
+                SeatLabel: FormatSeatLabels(seatsToBook),
+                UserId: userId,
+                AmountPaid: seatsToBook.Sum(s => s.Price),
+                BookedAtUtc: bookedAtUtc
             );
 
             var jsonBody = JsonSerializer.Serialize(responseDto);
 
-            _db.Bookings.Add(booking);
+            _db.Bookings.AddRange(bookings);
             _db.IdempotencyRecords.Add(new IdempotencyRecord
             {
                 Key = idempotencyKey,
@@ -439,6 +516,14 @@ public class BookingService : IBookingService
 
         return await query.ToListAsync(ct);
     }
+
+    private static List<Guid> NormalizeSeatIds(IReadOnlyList<Guid>? seatIds) =>
+        seatIds is null
+            ? []
+            : seatIds.Where(id => id != Guid.Empty).Distinct().OrderBy(id => id).ToList();
+
+    private static string FormatSeatLabels(IEnumerable<Seat> seats) =>
+        string.Join(", ", seats.Select(s => $"{s.RowLabel}{s.SeatNumber}"));
 
     private Task<Seat?> LockSeatRowAsync(Guid eventId, Guid seatId, CancellationToken ct)
     {

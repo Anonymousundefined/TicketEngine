@@ -7,24 +7,23 @@ public record EventResponse(Guid Id, string Title, string Venue, DateTime Starts
 public record SeatDto(Guid Id, string RowLabel, int SeatNumber, decimal Price, string Status);
 
 // UserId is no longer passed in the body—it is extracted securely from the JWT token!
-public record BookSeatRequest(Guid EventId, Guid SeatId);
+public record BookSeatRequest(Guid EventId, IReadOnlyList<Guid> SeatIds);
 
-public record HoldSeatRequest(Guid EventId, Guid SeatId);
+public record HoldSeatRequest(Guid EventId, IReadOnlyList<Guid> SeatIds);
 
 public record HoldSeatResponse(
     Guid EventId,
-    Guid SeatId,
-    string RowLabel,
-    int SeatNumber,
-    decimal Amount,
+    IReadOnlyList<Guid> SeatIds,
+    string SeatLabel,
+    decimal TotalAmount,
     DateTime HoldExpiresAtUtc
 );
 
-public record ReleaseSeatHoldRequest(Guid EventId, Guid SeatId);
+public record ReleaseSeatHoldRequest(Guid EventId, IReadOnlyList<Guid> SeatIds);
 
 public record ConfirmPaymentRequest(
     Guid EventId,
-    Guid SeatId,
+    IReadOnlyList<Guid> SeatIds,
     string PaymentMethod,
     string? PaymentReference = null
 );
@@ -32,7 +31,8 @@ public record ConfirmPaymentRequest(
 public record BookingResponse(
     Guid BookingId,
     Guid EventId,
-    Guid SeatId,
+    IReadOnlyList<Guid> SeatIds,
+    string SeatLabel,
     string UserId,
     decimal AmountPaid,
     DateTime BookedAtUtc,

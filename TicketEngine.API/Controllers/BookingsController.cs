@@ -80,7 +80,7 @@ public class BookingsController : ControllerBase
 
         if (result.StatusCode is >= 200 and < 300)
         {
-            await BroadcastSeatsBookedAsync(result.JsonBody, request.EventId, request.SeatId, ct);
+            await BroadcastSeatsBookedAsync(result.JsonBody, request.EventId, request.SeatIds?.FirstOrDefault(), ct);
         }
 
         if (result.IsDuplicate)
@@ -117,7 +117,7 @@ public class BookingsController : ControllerBase
 
         if (result.StatusCode is >= 200 and < 300)
         {
-            await BroadcastSeatsBookedAsync(result.JsonBody, request.EventId, request.SeatId, ct);
+            await BroadcastSeatsBookedAsync(result.JsonBody, request.EventId, request.SeatIds?.FirstOrDefault(), ct);
         }
 
         if (result.IsDuplicate)

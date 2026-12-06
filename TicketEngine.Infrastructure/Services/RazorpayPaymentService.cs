@@ -34,29 +34,41 @@ public class RazorpayPaymentService : IRazorpayPaymentService
             throw new InvalidOperationException("Razorpay credentials are not configured on the server (Razorpay:KeyId / Razorpay:KeySecret).");
         }
 
-        // 1. Atomically lock the seat for 5 minutes using existing FOR UPDATE concurrency lock
-        var holdResult = await _bookingService.HoldSeatAsync(new HoldSeatRequest(request.EventId, request.SeatId), userId, ct);
+        if (request.SeatIds is null || request.SeatIds.Count == 0)
+        {
+            throw new InvalidOperationException("Select at least one seat to continue.");
+        }
+
+        var distinctSeatIds = request.SeatIds.Where(id => id != Guid.Empty).Distinct().OrderBy(id => id).ToList();
+        if (distinctSeatIds.Count == 0)
+        {
+            throw new InvalidOperationException("Select at least one valid seat.");
+        }
+
+        // 1. Atomically lock all selected seats for 5 minutes in deterministic GUID order
+        var holdResult = await _bookingService.HoldSeatAsync(new HoldSeatRequest(request.EventId, distinctSeatIds), userId, ct);
         if (holdResult.StatusCode != 200)
         {
             using var errDoc = JsonDocument.Parse(holdResult.JsonBody);
             var errMsg = errDoc.RootElement.TryGetProperty("error", out var prop)
                 ? prop.GetString()
-                : "Could not lock seat for payment.";
-            throw new InvalidOperationException(errMsg ?? "Could not lock seat for payment.");
+                : "Could not lock selected seats for payment.";
+            throw new InvalidOperationException(errMsg ?? "Could not lock selected seats for payment.");
         }
 
         var hold = JsonSerializer.Deserialize<HoldSeatResponse>(holdResult.JsonBody)
             ?? throw new InvalidOperationException("Invalid seat hold response.");
 
-        var amountInPaise = (int)Math.Round(hold.Amount * 100m, MidpointRounding.AwayFromZero);
+        var amountInPaise = (int)Math.Round(hold.TotalAmount * 100m, MidpointRounding.AwayFromZero);
         if (amountInPaise < 100)
         {
-            await _bookingService.ReleaseSeatHoldAsync(new ReleaseSeatHoldRequest(request.EventId, request.SeatId), userId, ct);
-            throw new InvalidOperationException("Ticket price must be at least ₹1.00 for Razorpay checkout.");
+            await _bookingService.ReleaseSeatHoldAsync(new ReleaseSeatHoldRequest(request.EventId, distinctSeatIds), userId, ct);
+            throw new InvalidOperationException("Total ticket amount must be at least ₹1.00 for Razorpay checkout.");
         }
 
-        // 2. Create real Razorpay Order via REST API
-        var receipt = $"te_{request.SeatId:N}"[..32];
+        // 2. Create real Razorpay Order via REST API for the combined seat total
+        var firstId = distinctSeatIds[0];
+        var receipt = $"te_{distinctSeatIds.Count}_{firstId:N}"[..32];
         var orderPayload = new
         {
             amount = amountInPaise,
@@ -65,7 +77,8 @@ public class RazorpayPaymentService : IRazorpayPaymentService
             notes = new
             {
                 eventId = request.EventId.ToString(),
-                seatId = request.SeatId.ToString(),
+                seatCount = distinctSeatIds.Count,
+                seatIds = string.Join(",", distinctSeatIds),
                 userId
             }
         };
@@ -80,7 +93,7 @@ public class RazorpayPaymentService : IRazorpayPaymentService
 
         if (!response.IsSuccessStatusCode)
         {
-            await _bookingService.ReleaseSeatHoldAsync(new ReleaseSeatHoldRequest(request.EventId, request.SeatId), userId, ct);
+            await _bookingService.ReleaseSeatHoldAsync(new ReleaseSeatHoldRequest(request.EventId, distinctSeatIds), userId, ct);
             throw new InvalidOperationException($"Razorpay order creation failed ({(int)response.StatusCode}): {responseBody}");
         }
 
@@ -94,8 +107,8 @@ public class RazorpayPaymentService : IRazorpayPaymentService
             AmountInPaise: amountInPaise,
             Currency: "INR",
             EventId: hold.EventId,
-            SeatId: hold.SeatId,
-            SeatLabel: $"{hold.RowLabel}{hold.SeatNumber}",
+            SeatIds: hold.SeatIds,
+            SeatLabel: hold.SeatLabel,
             HoldExpiresAtUtc: hold.HoldExpiresAtUtc
         );
     }
@@ -119,29 +132,26 @@ public class RazorpayPaymentService : IRazorpayPaymentService
             return new BookingResult(400, JsonSerializer.Serialize(new { error = "Missing Razorpay payment verification fields." }));
         }
 
-        // Verify HMAC-SHA256(order_id + "|" + payment_id, key_secret)
         var payload = $"{request.RazorpayOrderId.Trim()}|{request.RazorpayPaymentId.Trim()}";
         using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(keySecret));
         var computedBytes = hmac.ComputeHash(Encoding.UTF8.GetBytes(payload));
         var computedHex = Convert.ToHexString(computedBytes).ToLowerInvariant();
         var providedHex = request.RazorpaySignature.Trim().ToLowerInvariant();
 
-        var isValidSignature =
-            computedHex.Length == providedHex.Length &&
-            CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(computedHex),
-                Encoding.UTF8.GetBytes(providedHex)
-            );
+        var isValid = CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(computedHex),
+            Encoding.UTF8.GetBytes(providedHex)
+        );
 
-        if (!isValidSignature)
+        if (!isValid)
         {
             return new BookingResult(401, JsonSerializer.Serialize(new { error = "Invalid Razorpay payment signature." }));
         }
 
         return await _bookingService.ConfirmPaymentAsync(
             new ConfirmPaymentRequest(
-                request.EventId,
-                request.SeatId,
+                EventId: request.EventId,
+                SeatIds: request.SeatIds,
                 PaymentMethod: "Razorpay",
                 PaymentReference: request.RazorpayPaymentId.Trim()
             ),
