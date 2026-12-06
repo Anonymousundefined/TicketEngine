@@ -229,10 +229,22 @@ public class RazorpayPaymentService : IRazorpayPaymentService
         httpReq.Content = new StringContent(refundBody, Encoding.UTF8, "application/json");
 
         using var response = await _httpClient.SendAsync(httpReq, ct);
+        var responseBody = await response.Content.ReadAsStringAsync(ct);
         if (!response.IsSuccessStatusCode)
         {
-            var body = await response.Content.ReadAsStringAsync(ct);
-            throw new InvalidOperationException($"Razorpay refund failed for {payload.PaymentId} ({(int)response.StatusCode}): {body}");
+            throw new InvalidOperationException($"Razorpay refund failed for {payload.PaymentId} ({(int)response.StatusCode}): {responseBody}");
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(responseBody);
+            var refundId = doc.RootElement.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+            var refundStatus = doc.RootElement.TryGetProperty("status", out var stProp) ? stProp.GetString() : null;
+            Console.WriteLine($"[RefundPayment] PaymentId={payload.PaymentId} RefundId={refundId} Status={refundStatus}");
+        }
+        catch (JsonException)
+        {
+            Console.WriteLine($"[RefundPayment] PaymentId={payload.PaymentId} Refund accepted (non-JSON body).");
         }
     }
 

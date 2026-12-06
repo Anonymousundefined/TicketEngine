@@ -39,6 +39,7 @@ export function SeatSelectionPage() {
   const [selectedSeats, setSelectedSeats] = useState([]);
   const [processing, setProcessing] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [refundNotice, setRefundNotice] = useState(null);
   const [lastBookingAttempt, setLastBookingAttempt] = useState(null);
   const [bookingBanner, setBookingBanner] = useState(null);
 
@@ -209,6 +210,7 @@ export function SeatSelectionPage() {
   const verifyAndFinalize = async (payload) => {
     setProcessing(true);
     setActionError('');
+    setRefundNotice(null);
     try {
       const res = await bookingService.verifyRazorpayPayment(payload);
       const data = res.data || {};
@@ -223,7 +225,15 @@ export function SeatSelectionPage() {
       setSelectedSeats([]);
       await refetch();
     } catch (err) {
-      setActionError(err.message);
+      if (err?.status === 409 && err?.data?.refundQueued) {
+        setSelectedSeats([]);
+        setRefundNotice({
+          paymentId: err.data.paymentId || '',
+          message: err.message || 'Seat conflict occurred. Automatic refund has been initiated.',
+        });
+      } else {
+        setActionError(err.message);
+      }
       await refetch();
     } finally {
       setProcessing(false);
@@ -239,6 +249,7 @@ export function SeatSelectionPage() {
 
     setProcessing(true);
     setActionError('');
+    setRefundNotice(null);
 
     try {
       const sdkLoaded = await loadRazorpayScript();
@@ -320,7 +331,16 @@ export function SeatSelectionPage() {
         err?.status === 409 ||
         /conflict|already booked|not available|taken|held by another|sold out/i.test(rawMsg);
 
-      if (isConflict) {
+      if (isConflict && err?.status === 409 && err?.data?.refundQueued) {
+        const seatDesc = selectedLabelsText ? `Seats ${selectedLabelsText}` : 'Selected seats';
+        setSelectedSeats([]);
+        setRefundNotice({
+          paymentId: err.data.paymentId || '',
+          message:
+            err.message ||
+            `${seatDesc} could not be confirmed due to a seat conflict. Automatic refund has been initiated.`,
+        });
+      } else if (isConflict) {
         const seatDesc = selectedLabelsText ? `Seats ${selectedLabelsText}` : 'Selected seats';
         setSelectedSeats([]);
         setActionError(
@@ -389,6 +409,23 @@ export function SeatSelectionPage() {
           <div className="mb-6 flex items-start gap-2.5 bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm p-4 rounded-2xl">
             <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
             <span>{displayError}</span>
+          </div>
+        )}
+
+        {refundNotice && (
+          <div className="mb-6 bg-amber-500/10 border border-amber-500/40 text-amber-200 text-sm p-4 rounded-2xl">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
+              <div>
+                <p className="font-semibold text-amber-100">Automatic Refund Queued</p>
+                <p className="mt-1 text-amber-200/90">{refundNotice.message}</p>
+                {refundNotice.paymentId && (
+                  <p className="mt-1.5 text-xs font-mono text-amber-300">
+                    Payment Reference: {refundNotice.paymentId}
+                  </p>
+                )}
+              </div>
+            </div>
           </div>
         )}
 
