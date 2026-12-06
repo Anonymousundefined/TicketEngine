@@ -125,6 +125,12 @@ public sealed class OutboxWorkerService : BackgroundService
                     await razorpayService.RefundPaymentAsync(refundPayload, ct);
                     break;
 
+                case "RefundInitiatedEmail":
+                    var refundEmailModel = JsonSerializer.Deserialize<RefundInitiatedEmailModel>(msg.PayloadJson)
+                        ?? throw new InvalidOperationException("Invalid RefundInitiatedEmailModel payload.");
+                    await emailSender.SendRefundInitiatedAsync(refundEmailModel, ct);
+                    break;
+
                 default:
                     throw new InvalidOperationException($"Unsupported outbox EventType: {msg.EventType}");
             }

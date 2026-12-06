@@ -13,9 +13,21 @@ public record BookingTicketEmailModel(
     DateTime BookedAtUtc
 );
 
+public record RefundInitiatedEmailModel(
+    string ToEmail,
+    string CustomerName,
+    string EventTitle,
+    string Venue,
+    IReadOnlyList<string> SeatLabels,
+    string PaymentReference,
+    string Reason,
+    DateTime InitiatedAtUtc
+);
+
 public interface IEmailSender
 {
     bool IsConfigured { get; }
     Task SendOtpEmailAsync(string toEmail, string otpCode, CancellationToken ct = default);
     Task SendBookingConfirmationAsync(BookingTicketEmailModel model, CancellationToken ct = default);
+    Task SendRefundInitiatedAsync(RefundInitiatedEmailModel model, CancellationToken ct = default);
 }

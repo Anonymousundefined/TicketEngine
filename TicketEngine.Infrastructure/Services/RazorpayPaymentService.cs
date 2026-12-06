@@ -175,19 +175,22 @@ public class RazorpayPaymentService : IRazorpayPaymentService
 
         if (confirmResult.StatusCode == 409)
         {
+            var conflictReason = ExtractConflictReason(confirmResult.JsonBody);
             var refundQueued = await EnqueueRefundCompensationAsync(
+                request.EventId,
+                request.SeatIds,
+                userId,
                 paymentId,
-                "Seat hold expired or seat became unavailable before booking commit.",
+                conflictReason,
                 ct);
 
-            var detail = "Seat hold expired or was taken before booking completed.";
             if (refundQueued)
             {
                 return new BookingResult(
                     409,
                     JsonSerializer.Serialize(new
                     {
-                        error = $"{detail} Automatic refund has been queued for payment {paymentId}.",
+                        error = $"{conflictReason} Automatic refund has been initiated for payment {paymentId}.",
                         refundQueued = true,
                         paymentId
                     })
@@ -233,7 +236,30 @@ public class RazorpayPaymentService : IRazorpayPaymentService
         }
     }
 
-    private async Task<bool> EnqueueRefundCompensationAsync(string paymentId, string reason, CancellationToken ct)
+    private static string ExtractConflictReason(string jsonBody)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(jsonBody);
+            if (doc.RootElement.TryGetProperty("error", out var prop) && !string.IsNullOrWhiteSpace(prop.GetString()))
+            {
+                return prop.GetString()!;
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return "Your 5-minute seat hold expired or another customer booked the seat before payment confirmation completed.";
+    }
+
+    private async Task<bool> EnqueueRefundCompensationAsync(
+        Guid eventId,
+        IReadOnlyList<Guid>? seatIds,
+        string userId,
+        string paymentId,
+        string reason,
+        CancellationToken ct)
     {
         var refundKey = $"refund:{paymentId}";
         if (refundKey.Length > 128)
@@ -252,25 +278,83 @@ public class RazorpayPaymentService : IRazorpayPaymentService
                 return true;
             }
 
-            var outboxMsg = new OutboxMessage
+            var ev = await _db.Events
+                .AsNoTracking()
+                .FirstOrDefaultAsync(e => e.Id == eventId, ct);
+
+            var buyer = Guid.TryParse(userId, out var parsedUserId)
+                ? await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == parsedUserId, ct)
+                : null;
+
+            var distinctSeatIds = (seatIds ?? Array.Empty<Guid>())
+                .Where(id => id != Guid.Empty)
+                .Distinct()
+                .ToList();
+
+            var seatLabels = distinctSeatIds.Count > 0
+                ? await _db.Seats
+                    .AsNoTracking()
+                    .Where(s => s.EventId == eventId && distinctSeatIds.Contains(s.Id))
+                    .OrderBy(s => s.RowLabel)
+                    .ThenBy(s => s.SeatNumber)
+                    .Select(s => $"{s.RowLabel}{s.SeatNumber}")
+                    .ToListAsync(ct)
+                : new List<string>();
+
+            var refundOutboxMsg = new OutboxMessage
             {
                 EventType = "RefundPayment",
                 PayloadJson = JsonSerializer.Serialize(new RazorpayRefundOutboxPayload(paymentId, null, reason)),
                 Status = "Pending"
             };
 
-            _db.OutboxMessages.Add(outboxMsg);
+            _db.OutboxMessages.Add(refundOutboxMsg);
+
+            OutboxMessage? emailOutboxMsg = null;
+            if (buyer is not null && !string.IsNullOrWhiteSpace(buyer.Email))
+            {
+                var emailModel = new RefundInitiatedEmailModel(
+                    ToEmail: buyer.Email,
+                    CustomerName: buyer.FullName,
+                    EventTitle: ev?.Title ?? "Event Booking",
+                    Venue: ev?.Venue ?? "Venue",
+                    SeatLabels: seatLabels,
+                    PaymentReference: paymentId,
+                    Reason: reason,
+                    InitiatedAtUtc: DateTime.UtcNow
+                );
+
+                emailOutboxMsg = new OutboxMessage
+                {
+                    EventType = "RefundInitiatedEmail",
+                    PayloadJson = JsonSerializer.Serialize(emailModel),
+                    Status = "Pending"
+                };
+
+                _db.OutboxMessages.Add(emailOutboxMsg);
+            }
+
             _db.IdempotencyRecords.Add(new IdempotencyRecord
             {
                 Key = refundKey,
                 StatusCode = 202,
-                ResponseBody = JsonSerializer.Serialize(new { queued = true, outboxMessageId = outboxMsg.Id })
+                ResponseBody = JsonSerializer.Serialize(new
+                {
+                    queued = true,
+                    refundOutboxId = refundOutboxMsg.Id,
+                    emailOutboxId = emailOutboxMsg?.Id
+                })
             });
 
             await _db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
 
-            _outboxQueue.TryEnqueue(outboxMsg.Id);
+            _outboxQueue.TryEnqueue(refundOutboxMsg.Id);
+            if (emailOutboxMsg is not null)
+            {
+                _outboxQueue.TryEnqueue(emailOutboxMsg.Id);
+            }
+
             return true;
         }
         catch (DbUpdateException)
