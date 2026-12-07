@@ -14,6 +14,7 @@ public class AppDbContext : DbContext
     public DbSet<Booking> Bookings => Set<Booking>();
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+    public DbSet<BenchmarkRun> BenchmarkRuns => Set<BenchmarkRun>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -85,6 +86,14 @@ public class AppDbContext : DbContext
             entity.Property(o => o.Status).HasMaxLength(32).IsRequired();
             entity.Property(o => o.LastError).HasMaxLength(1000);
             entity.HasIndex(o => new { o.Status, o.NextRetryAtUtc, o.CreatedAtUtc });
+        });
+
+        modelBuilder.Entity<BenchmarkRun>(entity =>
+        {
+            entity.HasKey(b => b.Id);
+            entity.Property(b => b.Label).HasMaxLength(150).IsRequired();
+            entity.Property(b => b.Environment).HasMaxLength(32).IsRequired();
+            entity.HasIndex(b => b.CreatedAtUtc);
         });
     }
 }
