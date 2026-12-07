@@ -235,7 +235,10 @@ public class AuthService : IAuthService
 
     private string ValidateScopedToken(string token, string expectedClaimName, string expectedPurpose)
     {
-        var handler = new JwtSecurityTokenHandler();
+        var handler = new JwtSecurityTokenHandler
+        {
+            MapInboundClaims = false
+        };
         var parameters = new TokenValidationParameters
         {
             ValidateIssuer = true,
