@@ -7,11 +7,13 @@ const bookedCount = new Counter('booked_201');
 const conflictCount = new Counter('conflict_409');
 const serverErrorCount = new Counter('server_5xx');
 
-const VUS = Number(__ENV.VUS || 50);
+const ENV_VUS = __ENV.VUS ? Number(__ENV.VUS) : undefined;
+const VUS = ENV_VUS || 50;
 
 export const options = {
   vus: VUS,
-  iterations: VUS,
+  iterations: __ENV.ITERATIONS ? Number(__ENV.ITERATIONS) : VUS,
+  summaryTrendStats: ["avg", "min", "med", "max", "p(90)", "p(95)", "p(99)"],
 };
 
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:5080';
@@ -49,11 +51,12 @@ export function handleSummary(data) {
   const reqs = data.metrics.http_reqs?.values || {};
 
   if (ADMIN_TOKEN) {
+    const reportedVus = ENV_VUS || data.metrics?.vus?.values?.max || reqs.count || 50;
     const reportUrl = `${__ENV.REPORT_URL || BASE_URL}/api/admin/benchmarks`;
     const body = JSON.stringify({
-      label: __ENV.RUN_LABEL || `k6 ${VUS}-VU Contention Run`,
+      label: __ENV.RUN_LABEL || `k6 ${reportedVus}-VU Contention Run`,
       environment: __ENV.RUN_ENV || 'Local',
-      vUs: VUS,
+      vUs: reportedVus,
       totalRequests: reqs.count || 0,
       requestsPerSecond: Number((reqs.rate || 0).toFixed(2)),
       p50Ms: Number((dur.med || 0).toFixed(2)),
