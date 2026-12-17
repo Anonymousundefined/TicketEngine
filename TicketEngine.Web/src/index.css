@@ -1,109 +1,58 @@
 @import "tailwindcss";
 
-@theme {
-  --animate-grid-fade: grid-fade 1.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  --animate-emblem-in: emblem-in 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  --animate-stroke-draw: stroke-draw 1.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  --animate-shimmer: shimmer 1.4s ease-in-out 0.45s forwards;
-  --animate-word-rise: word-rise 0.75s cubic-bezier(0.16, 1, 0.36, 1) 0.25s forwards;
-  --animate-sub-rise: word-rise 0.75s cubic-bezier(0.16, 1, 0.36, 1) 0.42s forwards;
-  --animate-progress-glide: progress-glide 1.95s cubic-bezier(0.22, 1, 0.36, 1) 0.15s forwards;
-
-  @keyframes grid-fade {
-    0% {
-      opacity: 0;
-      transform: scale(1.06);
-    }
-    100% {
-      opacity: 1;
-      transform: scale(1);
-    }
-  }
-
-  @keyframes emblem-in {
-    0% {
-      opacity: 0;
-      transform: scale(0.78) translateY(14px);
-    }
-    100% {
-      opacity: 1;
-      transform: scale(1) translateY(0);
-    }
-  }
-
-  @keyframes stroke-draw {
-    0% {
-      stroke-dashoffset: 220;
-    }
-    100% {
-      stroke-dashoffset: 0;
-    }
-  }
-
-  @keyframes shimmer {
-    0% {
-      transform: translateX(-140%) skewX(-20deg);
-    }
-    100% {
-      transform: translateX(240%) skewX(-20deg);
-    }
-  }
-
-  @keyframes word-rise {
-    0% {
-      opacity: 0;
-      transform: translateY(105%);
-    }
-    100% {
-      opacity: 1;
-      transform: translateY(0%);
-    }
-  }
-
-  @keyframes progress-glide {
-    0% {
-      transform: scaleX(0);
-    }
-    100% {
-      transform: scaleX(1);
-    }
-  }
+:root {
+  --te-bg: #ffffff;
+  --te-surface: #fafafa;
+  --te-surface-hover: #f3f4f6;
+  --te-border: #e5e7eb;
+  --te-border-strong: #d1d5db;
+  --te-ink: #111827;
+  --te-muted: #6b7280;
+  --te-subtle: #9ca3af;
+  --te-accent: #f38020;
+  --te-accent-soft: #fff7ed;
+  --te-radius-sm: 6px;
+  --te-radius-md: 10px;
+  --te-radius-lg: 12px;
 }
 
-@keyframes shimmer-sweep {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(100%);
-  }
+html {
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-.shimmer-surface {
-  position: relative;
-  overflow: hidden;
-  background-color: rgba(30, 41, 59, 0.55);
+body {
+  margin: 0;
+  background-color: var(--te-bg);
+  color: var(--te-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
-.shimmer-surface::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(148, 163, 184, 0.14) 45%,
-    rgba(129, 140, 248, 0.18) 50%,
-    rgba(148, 163, 184, 0.14) 55%,
-    transparent 100%
-  );
-  animation: shimmer-sweep 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+h1, h2, h3, h4 {
+  color: var(--te-ink);
+  letter-spacing: -0.02em;
+  font-weight: 600;
 }
 
-.shimmer-grid-lines {
-  background-image:
-    linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
-  background-size: 28px 28px;
+h1 { font-size: 2rem; line-height: 1.2; }
+h2 { font-size: 1.375rem; line-height: 1.3; }
+h3 { font-size: 1rem; line-height: 1.4; }
+
+button, input, select, textarea {
+  font-family: inherit;
+}
+
+.te-card {
+  background: var(--te-bg);
+  border: 1px solid var(--te-border);
+  border-radius: var(--te-radius-lg);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.te-card:hover {
+  border-color: var(--te-border-strong);
+  box-shadow: 0 2px 8px rgba(17, 24, 39, 0.04);
 }
